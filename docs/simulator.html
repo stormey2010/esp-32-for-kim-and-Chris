@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Light system simulator</title>
+<meta name="claude:search" content="Interactive simulator of three ESP32 knob boxes that control Wi-Fi smart bulbs, with a Zigbee remote, a router, a cloud message broker, GitHub updates and a phone dashboard. Turn and press the knobs, press remote buttons, and break things (power cuts, router or internet outages, crashes, broken updates, flaky bulbs, miswired knobs) to watch what the firmware does, step by step, on an animated house diagram with a serial log.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+ --bg:light-dark(#e9eaec,#141517);--panel:light-dark(#f6f6f7,#1d1e21);--ink:light-dark(#111214,#ecedef);--mute:light-dark(#5d6168,#9a9ea6);
+ --line:light-dark(#c9cbd0,#33353a);--acc:#ff4f00;--accInk:#fff;--ok:light-dark(#1f8a4c,#4cc27e);--bad:light-dark(#d0261c,#ff6b5e);
+ --glow:#ffc44d;--wall:light-dark(#fbfbfc,#202226);--sky:light-dark(#dfe3ea,#191b20);--zig:light-dark(#7a3cff,#a682ff);--wifi:light-dark(#1d6fe0,#6aa8ff);--cloud:light-dark(#0f8a8a,#4fd1c5)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:14px max(16px,3vw);background:var(--ink);color:var(--bg)}
+header h1{font-size:clamp(22px,3vw,32px);line-height:1.05;margin:0;font-weight:600;flex:1 1 260px}
+.clock{font:500 15px "Geist Mono",ui-monospace,monospace;background:var(--acc);color:var(--accInk);padding:6px 10px;border-radius:6px}
+.seg{display:flex;border:1px solid color-mix(in srgb,var(--bg) 40%,transparent);border-radius:8px;overflow:hidden}
+.seg button{background:none;border:0;padding:8px 12px;min-height:40px;cursor:pointer;color:var(--bg)}
+.seg button[aria-pressed=true]{background:var(--bg);color:var(--ink)}
+.wrap{max-width:1320px;margin:0 auto;padding:14px max(16px,2vw) 40px}
+.stage{background:var(--wall);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+#scene{display:block;width:100%;height:auto;touch-action:manipulation;user-select:none}
+#scene .hit{cursor:pointer}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;padding:8px 14px;font-size:13px;color:var(--mute);border-top:1px solid var(--line)}
+.legend i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:6px;border-radius:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-top:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.card h2{font-size:18px;margin:0 0 8px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.card h3{font-size:14px;margin:14px 0 6px;color:var(--mute);font-weight:500}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.tabs button,.btn{border:1px solid var(--line);background:var(--bg);border-radius:9px;padding:8px 12px;min-height:44px;cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn.acc{background:var(--acc);border-color:var(--acc);color:var(--accInk);font-weight:600}
+.btn:focus-visible,.tabs button:focus-visible,select:focus-visible,input:focus-visible,.seg button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px;font-size:14px}
+.kv b{font-weight:500;color:var(--mute)}
+.pill{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);font-weight:500}
+.pill.ok{color:var(--ok);border-color:currentColor}.pill.bad{color:var(--bad);border-color:currentColor}.pill.acc{color:var(--acc);border-color:currentColor}
+.knobbox{display:grid;grid-template-columns:170px minmax(0,1fr);gap:14px;align-items:center}
+@media(max-width:420px){.knobbox{grid-template-columns:minmax(0,1fr)}}
+#knob{width:170px;height:170px;touch-action:none;cursor:grab;display:block;margin:auto}
+#knob:active{cursor:grabbing}
+#press{width:100%;min-height:52px;border-radius:12px;border:2px solid var(--ink);background:var(--bg);font-weight:600;cursor:pointer;touch-action:none}
+#press.down{background:var(--ink);color:var(--bg)}
+.live{font:14px/1.45 "Geist Mono",ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:8px;overflow-wrap:anywhere}
+#wave{width:100%;height:64px;display:block;margin-top:8px}
+label.chk{display:flex;gap:8px;align-items:center;min-height:36px;font-size:15px;cursor:pointer}
+label.chk input{width:20px;height:20px;accent-color:var(--acc)}
+select{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;min-height:40px;font-size:16px;max-width:100%}
+.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:6px 10px;align-items:center;font-size:14px}
+.remote{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:330px}
+.rb{aspect-ratio:1/1.15;border-radius:14px;border:1px solid var(--line);background:linear-gradient(var(--bg),var(--panel));box-shadow:inset 0 -3px 0 var(--line);cursor:pointer;font-weight:600;touch-action:none;min-height:70px}
+.rb.down{box-shadow:inset 0 2px 0 var(--line);transform:translateY(2px)}
+.slots{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+.slots td,.slots th{border-top:1px solid var(--line);padding:4px 4px;text-align:left;vertical-align:middle}
+.slots select{font-size:13px;min-height:34px;padding:4px;width:100%}
+.phone{border:2px solid var(--ink);border-radius:26px;padding:16px 12px 18px;max-width:330px;background:var(--bg)}
+.phone .bar{font-size:13px;color:var(--mute);display:flex;justify-content:space-between;margin-bottom:8px}
+.pl{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-top:6px;background:var(--panel)}
+.pl .dot{width:10px;height:10px;border-radius:50%;background:var(--line);flex:none}
+.pl.lit .dot{background:var(--glow);box-shadow:0 0 8px var(--glow)}
+.pl span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pl button{border:1px solid var(--line);background:var(--bg);border-radius:8px;min-width:64px;min-height:36px;cursor:pointer}
+.pl.lit button{background:var(--glow);color:#2a1d00;border-color:var(--glow)}
+.pl.off{opacity:.5}
+.grp{font-size:13px;color:var(--mute);margin:10px 0 0}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;border:1px solid var(--line);border-radius:99px;padding:2px 8px;display:flex;align-items:center;gap:5px}
+.chip i{width:8px;height:8px;border-radius:50%;background:var(--bad)}.chip.on i{background:var(--ok)}
+.faults{display:grid;gap:8px}
+.fault{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--line)}
+.fault b{flex:1 1 120px;font-weight:500}
+.sw{position:relative;width:52px;height:30px;border-radius:99px;border:0;background:var(--bad);cursor:pointer;flex:none}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .15s}
+.sw[aria-checked=true]{background:var(--ok)}.sw[aria-checked=true]::after{left:25px}
+.mini{font-size:13px;padding:6px 10px;min-height:38px}
+.scen{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}
+.scen button{text-align:left;min-height:56px}
+.scen small{display:block;color:var(--mute);font-size:12px;line-height:1.3}
+#log{height:300px;overflow:auto;font:13px/1.5 "Geist Mono",ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+#log .t{color:var(--mute)}#log .k{color:var(--acc)}#log .w{color:var(--bad)}#log .g{color:var(--ok)}
+.note{font-size:13px;color:var(--mute);margin:8px 0 0}
+@media (prefers-reduced-motion:reduce){.sw::after{transition:none}}
+</style>
+</head>
+<body>
+<header>
+ <h1>Light system simulator</h1>
+ <span class="clock" id="clock">00:00:00</span>
+ <div class="seg" role="group" aria-label="Speed" id="speeds">
+  <button data-s="0">Pause</button><button data-s="1">1×</button><button data-s="10">10×</button><button data-s="60">60×</button>
+ </div>
+ <button class="btn mini" id="reset" style="background:none;color:var(--bg);border-color:color-mix(in srgb,var(--bg) 40%,transparent)">Reset</button>
+</header>
+
+<div class="wrap">
+ <div class="stage">
+  <svg id="scene" viewBox="0 0 1000 640" role="img" aria-label="House with three knob boxes, four bulbs, a router and the internet"></svg>
+  <div class="legend">
+   <span><i style="background:var(--wifi)"></i>bulb connection (TCP)</span>
+   <span><i style="background:var(--acc)"></i>command to a bulb</span>
+   <span><i style="background:var(--mute)"></i>hello between boxes</span>
+   <span><i style="background:var(--zig)"></i>Zigbee remote</span>
+   <span><i style="background:var(--cloud)"></i>MQTT (remote access)</span>
+   <span>Tap a box, bulb or the router to change it below.</span>
+  </div>
+ </div>
+
+ <div class="grid">
+  <section class="card" aria-labelledby="bxh">
+   <h2 id="bxh">Box</h2>
+   <div class="tabs" id="boxTabs"></div>
+   <div class="knobbox">
+    <div>
+     <svg id="knob" viewBox="0 0 170 170" aria-label="Knob: drag around to turn"></svg>
+     <button id="press">Press (hold for hold)</button>
+    </div>
+    <div>
+     <div class="row"><button class="btn mini" id="ccw1">◀ 1 click</button><button class="btn mini" id="cw1">1 click ▶</button></div>
+     <div class="row" style="margin-top:6px"><button class="btn mini" id="ccwF">◀◀ spin</button><button class="btn mini" id="cwF">spin ▶▶</button></div>
+     <div class="live" id="live"></div>
+    </div>
+   </div>
+   <svg id="wave" viewBox="0 0 300 64" preserveAspectRatio="none" aria-label="Encoder signals"></svg>
+   <p class="note" id="waveNote"></p>
+   <h3>Status</h3>
+   <div class="kv" id="boxStatus"></div>
+   <h3>Lights this box controls &amp; knob settings</h3>
+   <div id="knobSet"></div>
+  </section>
+
+  <section class="card" aria-labelledby="rmh">
+   <h2 id="rmh">Kim's Zigbee remote</h2>
+   <div class="remote" id="remote"></div>
+   <p class="note">Tap = single press · tap twice quickly = double · hold for 0.8 s = hold. Presses go to Kim's box only.</p>
+   <div class="live" id="remoteLive"></div>
+   <table class="slots" id="slots"></table>
+   <h3>Phone</h3>
+   <div class="tabs" id="phoneTabs">
+    <button data-v="lan">Home page (lights.local)</button><button data-v="cloud">Remote dashboard</button>
+   </div>
+   <label class="chk"><input type="checkbox" id="phoneHome"> Phone is at home on the Wi-Fi</label>
+   <div class="phone" id="phone"></div>
+  </section>
+
+  <section class="card" aria-labelledby="fh">
+   <h2 id="fh">Break things</h2>
+   <div class="faults" id="faults"></div>
+   <h3>Scenarios</h3>
+   <div class="scen" id="scen"></div>
+  </section>
+ </div>
+
+ <section class="card" style="margin-top:14px" aria-labelledby="lh">
+  <h2 id="lh">Serial log <select id="logFilter" aria-label="Show log from"><option value="">all boxes</option></select> <button class="btn mini" id="logClear">Clear</button></h2>
+  <div id="log" aria-live="off"></div>
+  <p class="note">Every rule and timer mirrors the firmware in this repo (knob.h, remote.h, aidot_bulb.h, home.h, ota.h, cloud.h and the main loop). Background timers follow the speed setting; the knob and button always run in real time, like your hand. Assumptions the code can't tell us: bulbs report changes to every connected box, take about 4 s to boot, and switch on when power returns.</p>
+ </section>
+</div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const NS='http://www.w3.org/2000/svg';
+const el=(tag,attrs={},parent)=>{const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e};
+const esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const rt=()=>performance.now();
+
+// ---------------------------------------------------------------- firmware constants
+const C={HELLO:20000,PEER_TO:75000,OTA_EVERY:300000,OTA_BACKUP:21600000,OTA_RETRY:900000,OTA_FIRST:60000,
+ OTA_IDLE:60000,OTA_BUSY:30000,MARK_GOOD:60000,WIFI_JOIN:20000,WIFI_LOST:120000,PORTAL_IDLE:180000,PORTAL_RETRY:30000,
+ CRASH_LIMIT:3,CRASH_FORGET:120000,LIGHTS:5000,MQTT_RETRY:15000,KEEPALIVE:60000,LWT:90000,STATE_EVERY:300000,
+ HEARTBEAT:30000,SEND_GAP:100,RESYNC:1000,FOCUS_RESET:30000,CHECK1:1500,CHECK2:1200,GRACE:10000,
+ BUILD:180000,DOWNLOAD:25000,BOOT:1200,JOIN:3000,BULB_BOOT:4000,ZB_UP:2000,LAT:25};
+
+const ACTIONS=[['none','Do nothing'],['toggle','Toggle on / off'],['full','Full brightness'],['night','Night light'],['next','Next bulb'],['allon','All lights on'],['alloff','All lights off']];
+const RACTIONS=[['none','Do nothing'],['toggle100','Toggle 100% / off'],['toggle','Toggle (keep level)'],['full','Full'],['night','Night light'],['up','Brighter +20%'],['down','Dimmer −20%'],['on','On'],['off','Off']];
+const PRESS=['Single','Double','Hold'];
+
+// ---------------------------------------------------------------- world
+let now=0,speed=10,timers=[],logLines=[],sel='kim',selBulb=null,phoneView='cloud';
+let W,BULBS,BOXES,broker,packets=[];
+
+function init(){
+ now=0;timers=[];logLines=[];packets=[];
+ W={router:true,internet:true,broker:true,phoneHome:false,n:0,published:[{tag:'v1.0.0',bad:false}],building:null};
+ broker={sessions:{},online:{},state:{}};
+ BULBS=[
+  {id:'b1',name:'Living room',acct:'A',x:200,y:300},
+  {id:'b2',name:'Bedroom',acct:'A',x:430,y:300},
+  {id:'b3',name:'Desk lamp',acct:'E',x:730,y:300},
+  {id:'b4',name:'Floor lamp',acct:'E',x:885,y:300}].map(b=>({...b,powered:true,epoch:1,bootUntil:0,on:false,dim:60,flaky:false}));
+ BULBS[0].on=true;BULBS[0].dim=70;BULBS[2].on=true;BULBS[2].dim=40;
+ BOXES=[
+  {id:'kim',name:'Kim',mac:'1a0011',board:'XIAO ESP32-C6',acct:'A',remote:true,x:175,y:520},
+  {id:'chris',name:'Chris',mac:'2b0022',board:'ESP32 dev board',acct:'A',x:420,y:520},
+  {id:'emily',name:'Emily',mac:'3c0033',board:'ESP32 dev board',acct:'E',x:805,y:520}].map(newBox);
+ for(const b of BOXES){ // already running for 10 minutes, everything settled
+  b.st='run';b.bootAt=-600000;b.stAt=-600000;b.wifi.up=true;b.ota.markedGood=true;b.ota.lastCheck=-30000;b.ota.lastOk=true;b.ota.checkAt=0;
+  b.ota.latest='v1.0.0';b.ota.url=true;b.ota.status='up to date';
+  for(const c of b.conns){c.online=true;c.hasIp=true;const bl=bulb(c.id);c.on=bl.on;c.dim=bl.dim;c.epoch=bl.epoch;c.lastPing=-Math.random()*25000}
+  b.mqtt.up=true;b.mqtt.pingAt=Math.random()*C.KEEPALIVE;broker.sessions[b.id]={lastHeard:0};broker.online[b.id]='1';
+  b.helloAt=Math.random()*C.HELLO;b.disc.next=60000+Math.random()*60000;b.disc.fast=0;b.zbUpAt=b.remote?0:-1;
+  for(const o of BOXES)if(o!==b)b.peers[o.id]={seen:-5000,latest:'v1.0.0',name:o.name,mac:o.mac,acct:o.acct};
+  b.leadSince=-600000;
+ }
+ for(const b of BOXES){b.lightsName=isLead(b);publishState(b,true)}
+ drawScene();
+ log(null,'g','Simulation started: all three boxes have been running for 10 minutes.');
+ renderAll(true);
+}
+
+function newBox(d){
+ const own=BULBS.filter(x=>x.acct===d.acct);
+ const b={...d,powered:true,st:'off',stAt:0,bootAt:0,crashCount:0,reset:'power',safe:false,fw:'v1.0.0',prevFw:null,pending:false,
+  wifi:{up:false,downSince:0,retryAt:0},portal:{idleAt:0,retryAt:0,joinAt:0},
+  conns:own.map(x=>({id:x.id,online:false,hasIp:true,nextConnect:0,retryDelay:5000,lastPing:0,ping:0,on:false,dim:100,epoch:0,
+   wantOn:-1,wantDim:-1,wantSince:0,checkAt:0,asked:false,askedAt:0,resends:0,repOn:false,repDim:0,reportMs:0})),
+  disc:{next:0,fast:5},peers:{},helloAt:0,leadSince:0,lightsName:false,zbUpAt:0,
+  knob:{set:{slow:2,fast:10,reverse:false,turnOn:true,spd:4,click:'toggle',dbl:'none',hold:'full',holdMs:600,night:10,guard:250,all:true,targets:own.map(x=>x.id)},
+   pending:0,detents:0,lastDetentRt:0,lastDir:0,btnDownRt:0,btnUpRt:0,rejected:0,queue:[],focus:-1,lastUse:0,level:0,dirty:false,lastSend:0,lastTurn:-1e9,
+   lastInput:'nothing yet',restore:[],swap:false,noisy:false,stuck:false,
+   bt:{stable:false,lastRaw:false,waiting:false,holdFired:false,ignoring:false,changedAt:0,pressedAt:0,releasedAt:0,lastFire:0},raw:false,trace:[]},
+  rslots:[[{a:'toggle100',t:'all'},{a:'none',t:'all'},{a:'none',t:'all'}],[{a:'toggle100',t:'@0'},{a:'none',t:'all'},{a:'none',t:'all'}],[{a:'toggle100',t:'@1'},{a:'none',t:'all'},{a:'none',t:'all'}]],
+  remoteLast:'nothing yet',remoteLastUse:0,remoteQ:[],cloudQ:[],
+  ota:{latest:'',url:false,status:'not checked yet',checkAt:C.OTA_FIRST,lastCheck:0,lastOk:false,installNow:false,retryAt:0,markedGood:false,auto:true,trying:'',bad:'',doneAt:0},
+  mqtt:{up:false,nextTry:0,pingAt:0,lastState:'',lastPub:0,check:0}};
+ return b;
+}
+const bulb=id=>BULBS.find(x=>x.id===id);
+const box=id=>BOXES.find(x=>x.id===id);
+const up=b=>now-b.bootAt;
+const fmt=ms=>{ms=Math.max(0,Math.floor(ms/1000));const h=Math.floor(ms/3600),m=Math.floor(ms/60)%60,s=ms%60;return(h<10?'0':'')+h+':'+(m<10?'0':'')+m+':'+(s<10?'0':'')+s};
+const dur=ms=>ms>=60000?Math.round(ms/6000)/10+' min':Math.round(ms/100)/10+' s';
+const newer=(a,b)=>{const p=v=>(v.startsWith('v')?v.slice(1):v).split('.').map(n=>parseInt(n)||0);const x=p(a),y=p(b);for(let i=0;i<3;i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);return false};
+const at=(ms,fn)=>timers.push({at:now+ms,fn});
+
+function log(b,cls,msg){
+ logLines.push({t:now,b:b?b.id:'',cls,msg:(b?b.name+' ':'')+msg});
+ if(logLines.length>600)logLines.splice(0,logLines.length-600);
+ logDirty=true;
+}
+let logDirty=true;
+
+// ---------------------------------------------------------------- packets (animation only)
+function pkt(from,to,color,ms=380){if(document.hidden)return;packets.push({from,to,color,t0:rt(),ms})}
+const P={router:{x:500,y:205},cloud:{x:190,y:70},server:{x:420,y:62},github:{x:110,y:92},phoneAway:{x:640,y:70}};
+const pos=o=>o.x!==undefined?{x:o.x,y:o.y-(o.mac?18:0)}:o;
+
+// ---------------------------------------------------------------- reachability
+const boxOnWifi=b=>b.powered&&(b.st==='run')&&b.wifi.up&&W.router;
+const bulbReach=(c)=>{const bl=bulb(c.id);return bl.powered&&W.router&&now>=bl.bootUntil&&bl.epoch===c.epoch};
+
+// ---------------------------------------------------------------- bulb client (aidot_bulb.h)
+function bulbDisconnect(b,c,why){
+ if(c.online)log(b,'w','['+bulb(c.id).name+'] disconnected: '+why);
+ c.online=false;c.ping=0;c.nextConnect=now+c.retryDelay;c.retryDelay=Math.min(c.retryDelay*2,60000);
+}
+function bulbConnect(b,c){
+ const bl=bulb(c.id);
+ log(b,'','['+bl.name+'] connecting');
+ if(!(bl.powered&&W.router&&now>=bl.bootUntil)){bulbDisconnect(b,c,'connect failed');log(b,'w','['+bl.name+'] connect failed');return}
+ c.online=true;c.epoch=bl.epoch;c.retryDelay=5000;c.ping=0;c.lastPing=now;c.on=bl.on;c.dim=bl.dim;c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;
+ log(b,'g','['+bl.name+'] logged in ('+(bl.on?'on '+bl.dim+'%':'off')+')');
+}
+function sendToBulb(b,c,kind,payload){ // returns false if the write fails (connection reset)
+ const bl=bulb(c.id);
+ if(bl.powered&&W.router&&bl.epoch!==c.epoch&&now>=bl.bootUntil){bulbDisconnect(b,c,'connection reset');return false}
+ pkt(b,bl,kind==='set'?'var(--acc)':'var(--wifi)');
+ if(!bulbReach(c))return true; // goes into a dead socket: no error, no answer
+ if(kind==='set'){
+  if(bl.flaky&&Math.random()<0.5){return true} // bulb ignored it
+  bl.on=!!payload.on;if(payload.dim!=null)bl.dim=payload.dim;
+  bulbNotify(bl);
+ }else if(kind==='get'||kind==='ping'){
+  if(kind==='ping'){c.ping=0;return true}
+  report(b,c,bl);
+ }
+ return true;
+}
+function report(b,c,bl){c.on=bl.on;c.dim=bl.dim;c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;c.ping=0}
+function bulbNotify(bl){ // a bulb tells every connected box its new state
+ for(const b of BOXES){const c=b.conns.find(x=>x.id===bl.id);if(c&&c.online&&boxOnWifi(b)&&c.epoch===bl.epoch){report(b,c,bl);pkt(bl,b,'var(--wifi)',300)}}
+}
+function bulbSendWant(b,c){
+ if(!sendToBulb(b,c,'set',{on:c.wantOn,dim:c.wantDim>=0?c.wantDim:null}))return false;
+ c.on=!!c.wantOn;if(c.wantDim>=0)c.dim=c.wantDim;c.checkAt=now+C.CHECK1;c.asked=false;return true;
+}
+function bulbSet(b,c,onOff,dim){ // mirrors bulbSet(): -1 = leave
+ if(onOff<0&&dim<0)return false;
+ c.wantOn=onOff>=0?(onOff?1:0):1;c.wantDim=dim>=0?Math.max(1,Math.min(100,dim)):-1;c.wantSince=now;c.resends=0;c.checkAt=0;
+ if(!c.online)return false;
+ return bulbSendWant(b,c);
+}
+function deliveryLoop(b,c){
+ if(c.wantOn<0)return;
+ const name=bulb(c.id).name;
+ if(!c.checkAt){
+  if(now-c.wantSince<C.GRACE){log(b,'k','['+name+'] sending the command it missed');bulbSendWant(b,c)}
+  else c.wantOn=-1;
+  return;
+ }
+ if(now<c.checkAt)return;
+ if(!c.asked){c.asked=true;c.askedAt=now;c.checkAt=now+C.CHECK2;sendToBulb(b,c,'get');return}
+ const fresh=c.reportMs&&c.reportMs>=c.askedAt;
+ const match=c.repOn===(c.wantOn===1)&&(c.wantDim<0||!c.wantOn||Math.abs(c.repDim-c.wantDim)<=1);
+ if(!fresh||match||c.resends>=2){
+  if(!fresh)log(b,'w','['+name+'] no answer to the delivery check (command may be lost)');
+  else if(!match)log(b,'w','['+name+'] still not right after 2 resends, giving up');
+  c.wantOn=-1;return;
+ }
+ c.resends++;
+ log(b,'k','['+name+"] didn't take the command (is "+(c.repOn?'on':'off')+' '+c.repDim+'%), sending again');
+ bulbSendWant(b,c);
+}
+function bulbsLoop(b){
+ let tried=false;
+ for(const c of b.conns){
+  if(c.online){
+   const bl=bulb(c.id);
+   if(!b.wifi.up){bulbDisconnect(b,c,'connection closed');continue}
+   if(bl.powered&&W.router&&now>=bl.bootUntil&&bl.epoch!==c.epoch){bulbDisconnect(b,c,'connection closed');continue}
+   if(now-c.lastPing>=C.HEARTBEAT){
+    c.lastPing=now;
+    if(c.ping>=3){bulbDisconnect(b,c,'not answering pings');continue}
+    c.ping++;sendToBulb(b,c,'ping');
+   }
+   if(c.online)deliveryLoop(b,c);
+  }else if(!tried&&c.hasIp&&b.wifi.up&&now>=c.nextConnect){tried=true;bulbConnect(b,c)}
+ }
+}
+function discoveryLoop(b){
+ if(!b.wifi.up||!b.conns.length)return;
+ if(now>=b.disc.next){
+  const anyOff=b.conns.some(c=>!c.online);
+  b.disc.next=now+(b.disc.fast>0?6000:(anyOff?60000:120000));if(b.disc.fast>0)b.disc.fast--;
+  for(const c of b.conns){const bl=bulb(c.id);if(bl.powered&&W.router&&now>=bl.bootUntil&&!c.online)c.nextConnect=Math.min(c.nextConnect,now+1000)}
+ }
+}
+
+// ---------------------------------------------------------------- knob input side (real time, like the ISR + button task)
+function knobStepFor(k,dtMs){const slow=k.set.slow,fast=Math.max(k.set.fast,k.set.slow);if(dtMs>=150)return slow;if(dtMs<=30)return fast;return slow+Math.floor((fast-slow)*(150-dtMs)/120)}
+function detent(b,physDir,noise){ // one click of the knob, as the ISR sees it
+ const k=b.knob;
+ if(!b.powered||b.st==='off'||b.safe)return;
+ let dir=physDir*(k.swap?-1:1);
+ const cw=dir>0;for(const s of cw?[1,0,2,3]:[2,0,1,3])k.trace.push(s);if(k.trace.length>48)k.trace.splice(0,k.trace.length-48);
+ if(k.set.reverse)dir=-dir;
+ const t=rt(),dtMs=t-k.lastDetentRt;
+ const heldMs=k.btnDownRt?t-k.btnDownRt:0;
+ const bounce=k.lastDir&&dir!==k.lastDir&&dtMs<60;
+ const pressing=(heldMs>0&&heldMs<2000)||(k.btnUpRt&&t-k.btnUpRt<100);
+ if(bounce||pressing){k.rejected++;k.lastRejectWhy=bounce?'bounce':'pressing';}
+ else{k.lastDetentRt=t;k.lastDir=dir;k.pending+=dir*knobStepFor(k,dtMs);k.detents+=dir}
+ if(!noise&&k.noisy&&Math.random()<0.35)setTimeout(()=>detent(b,-physDir,true),12);
+ uiDirty=true;
+}
+function setRaw(b,v){const k=b.knob;k.raw=v||k.stuck}
+function buttonTask(){ // every 5 ms, for every box (knobButtonTask)
+ if(!BOXES)return;const t=rt();
+ for(const b of BOXES){
+  const k=b.knob,s=k.bt;
+  if(!b.powered||b.st==='off'||b.safe){s.stable=false;s.lastRaw=false;k.btnDownRt=0;continue}
+  const raw=k.raw||k.stuck;
+  if(raw!==s.lastRaw){s.lastRaw=raw;s.changedAt=t;
+   if(raw&&!s.stable&&!k.btnDownRt)k.btnDownRt=t;
+   if(!raw&&!s.stable)k.btnDownRt=0;}
+  if(raw!==s.stable&&t-s.changedAt>=30){
+   s.stable=raw;
+   if(s.stable&&!k.btnDownRt)k.btnDownRt=t-30;
+   if(!s.stable){k.btnDownRt=0;k.btnUpRt=t}
+   if(s.stable){
+    s.pressedAt=t;s.holdFired=false;
+    const tooSoon=!s.waiting&&s.lastFire&&t-s.lastFire<k.set.guard;
+    const turning=k.lastDetentRt&&t-k.lastDetentRt<150;
+    s.ignoring=tooSoon||turning;
+    if(s.ignoring)k.ignoredWhy=tooSoon?'click guard':'knob was turning';
+   }else if(s.ignoring){s.ignoring=false;k.queue.push({e:'ignored',why:k.ignoredWhy})}
+   else if(!s.holdFired){
+    if(k.set.dbl==='none'){fire(k,'click')}
+    else if(s.waiting){s.waiting=false;fire(k,'double')}
+    else{s.waiting=true;s.releasedAt=t}
+   }
+  }
+  if(s.stable&&!s.ignoring&&!s.holdFired&&k.set.hold!=='none'&&t-s.pressedAt>=k.set.holdMs){s.holdFired=true;s.waiting=false;fire(k,'hold')}
+  if(s.waiting&&!s.stable&&t-s.releasedAt>300){s.waiting=false;fire(k,'click')}
+ }
+ function fire(k,e){k.queue.push({e});k.bt.lastFire=rt();uiDirty=true}
+}
+setInterval(buttonTask,5);
+
+// ---------------------------------------------------------------- knob output side (knobLoop)
+function knobSelected(b,c){return b.knob.set.all||b.knob.set.targets.includes(c.id)}
+function knobTargets(b){const sel=b.conns.filter(c=>knobSelected(b,c));if(b.knob.focus>=sel.length)b.knob.focus=-1;return b.knob.focus>=0?[sel[b.knob.focus]]:sel}
+function knobLabel(b){const t=knobTargets(b);if(!t.length)return b.knob.set.all?'no bulbs found yet':'no bulbs picked';if(b.knob.focus<0&&b.knob.set.all)return 'all lights';return t.map(c=>bulb(c.id).name).join(', ')}
+function level(t){for(const c of t)if(c.online&&c.on)return Math.max(1,c.dim);return 0}
+function knobRun(b,a){
+ const k=b.knob;let t=knobTargets(b);
+ if(a==='toggle'){const any=level(t)>0;for(const c of t)bulbSet(b,c,any?0:1,-1)}
+ else if(a==='full'){for(const c of t)bulbSet(b,c,1,100)}
+ else if(a==='night'){for(const c of t)bulbSet(b,c,1,k.set.night)}
+ else if(a==='allon'||a==='alloff'){for(const c of b.conns)bulbSet(b,c,a==='allon'?1:0,-1)}
+ else if(a==='next'){
+  const sel=b.conns.filter(c=>knobSelected(b,c)).length;
+  k.focus=(k.focus+1<sel&&sel>1)?k.focus+1:-1;t=knobTargets(b);
+  log(b,'k','[knob] now controlling: '+knobLabel(b));
+  for(const c of t){if(!c.online)continue;k.restore.push({c,on:c.on,dim:c.dim,at:now+450});if(c.on)bulbSet(b,c,1,c.dim>30?5:100);else bulbSet(b,c,1,-1)}
+ }
+ k.level=level(t);
+}
+function knobLoop(b){
+ const k=b.knob;
+ for(let i=0;i<k.restore.length;){const r=k.restore[i];if(now>=r.at){bulbSet(b,r.c,r.on?1:0,r.on?r.dim:-1);k.restore.splice(i,1)}else i++}
+ while(k.queue.length){
+  const ev=k.queue.shift();
+  if(ev.e==='ignored'){log(b,'','[knob] press ignored ('+ev.why+')');continue}
+  const a=ev.e==='click'?k.set.click:ev.e==='double'?k.set.dbl:k.set.hold;
+  k.lastInput=(ev.e==='click'?'click':ev.e==='double'?'double click':'hold')+' → '+a;k.lastUse=now;
+  log(b,'k','[knob] '+k.lastInput);knobRun(b,a);
+ }
+ const d=k.pending;k.pending=0;
+ if(d){
+  const t=knobTargets(b);
+  if(now-k.lastTurn>C.RESYNC)k.level=level(t);
+  k.lastTurn=k.lastUse=now;
+  if(k.level===0){if(k.set.turnOn&&d>0)k.level=Math.max(1,Math.min(100,d))}
+  else k.level=Math.max(1,Math.min(100,k.level+d));
+  if(k.level)k.dirty=true;
+  k.lastInput='turned '+(d>0?'+':'')+d+'% → '+(k.level?k.level+'%':'(light off, ignored)');
+  log(b,'k','[knob] '+k.lastInput);
+ }
+ if(k.dirty&&now-k.lastSend>=C.SEND_GAP){for(const c of knobTargets(b))bulbSet(b,c,-1,k.level);k.dirty=false;k.lastSend=now}
+ if(k.focus>=0&&now-k.lastUse>C.FOCUS_RESET){k.focus=-1;log(b,'','[knob] back to controlling all selected bulbs')}
+}
+
+// ---------------------------------------------------------------- remote (remote.h, Kim only)
+function remoteTargets(b,t){if(t==='all')return b.conns.slice();if(t==='knob')return knobTargets(b);if(t[0]==='@'){const c=b.conns[+t.slice(1)];return c?[c]:[]}return b.conns.filter(c=>c.id===t)}
+function remoteRun(b,a,t){
+ const lv=level(t);
+ if(a==='toggle100')for(const c of t)bulbSet(b,c,lv?0:1,lv?-1:100);
+ else if(a==='toggle')for(const c of t)bulbSet(b,c,lv?0:1,-1);
+ else if(a==='full')for(const c of t)bulbSet(b,c,1,100);
+ else if(a==='night')for(const c of t)bulbSet(b,c,1,b.knob.set.night);
+ else if(a==='on'||a==='off')for(const c of t)bulbSet(b,c,a==='on'?1:0,-1);
+ else if(a==='up'||a==='down'){if(a==='down'&&!lv)return;const n=Math.max(1,Math.min(100,lv+(a==='up'?20:-20)));for(const c of t)bulbSet(b,c,1,n)}
+}
+function remoteLoop(b){
+ while(b.remoteQ.length){
+  const {btn,press}=b.remoteQ.shift();
+  b.remoteLastUse=now;
+  const s=b.rslots[btn][press];
+  const tl=s.t==='all'?'all bulbs':s.t==='knob'?"the knob's bulbs":(()=>{const r=remoteTargets(b,s.t);return r.length?bulb(r[0].id).name:'bulb '+(+s.t.slice(1)+1)+' (not found)'})();
+  b.remoteLast=['top','middle','bottom'][btn]+' button, '+PRESS[press].toLowerCase()+' → '+s.a+' ('+tl+')';
+  log(b,'k','[remote] '+b.remoteLast);
+  remoteRun(b,s.a,remoteTargets(b,s.t));
+ }
+}
+function remotePress(btn,press){
+ const k=box('kim');
+ pkt({x:70,y:420},k,'var(--zig)',450);
+ if(!(k.powered&&k.st==='run'&&k.zbUpAt>=0&&now>=k.zbUpAt)){
+  log(null,'w',"Remote: "+['top','middle','bottom'][btn]+" "+PRESS[press].toLowerCase()+" press went nowhere (Kim's Zigbee isn't running)");return}
+ k.remoteQ.push({btn,press});
+}
+
+// ---------------------------------------------------------------- home group (home.h)
+function isLead(b){for(const id in b.peers){const p=b.peers[id];if(now-p.seen<C.PEER_TO&&p.mac<b.mac)return false}return true}
+function alivePeers(b){return Object.entries(b.peers).filter(([,p])=>now-p.seen<C.PEER_TO).map(([id])=>box(id))}
+function homeSend(b,type){
+ for(const o of BOXES){if(o===b||!boxOnWifi(o))continue;
+  const isNew=!o.peers[b.id]||now-o.peers[b.id].seen>=C.PEER_TO;
+  o.peers[b.id]={seen:now,latest:b.ota.latest,name:b.name,mac:b.mac,acct:b.acct};
+  if(isNew){log(o,'g','[home] found '+b.name+' ('+b.fw+')');o.helloAt=Math.min(o.helloAt,now+300+Math.random()*700)}
+  otaPeerKnows(o,b.ota.latest);
+  if(type==='go'){log(o,'k','[home] '+b.name+' says: update now');o.ota.installNow=true}
+ }
+ pkt(b,P.router,'var(--mute)',300);
+}
+function homeLoop(b){
+ if(now>=b.helloAt){homeSend(b,'hi');b.helloAt=now+C.HELLO}
+ const lead=isLead(b);
+ if(!lead)b.leadSince=0;else if(!b.leadSince)b.leadSince=now||1;
+ const want=lead&&now-b.leadSince>C.LIGHTS;
+ if(want!==b.lightsName){b.lightsName=want;log(b,want?'g':'',want?'[home] answering as http://lights.local':'[home] no longer lights.local')}
+}
+
+// ---------------------------------------------------------------- updates (ota.h)
+function ghLatest(){return W.published[W.published.length-1]}
+function otaAvail(b){return b.ota.url&&(b.fw==='dev'||newer(b.ota.latest,b.fw))}
+function otaCheck(b){
+ if(!W.internet){b.ota.status='GitHub check failed (no internet)';log(b,'w','[ota] '+b.ota.status);return false}
+ pkt(b,P.github,'var(--mute)',600);
+ const r=ghLatest();b.ota.latest=r.tag;b.ota.url=true;
+ b.ota.status=otaAvail(b)&&b.ota.latest===b.ota.bad?b.ota.latest+' failed to start on this box, so it\'s skipped':otaAvail(b)?'update available: '+r.tag:'up to date';
+ log(b,'','[ota] running '+b.fw+', latest '+r.tag+': '+b.ota.status);
+ return true;
+}
+function otaRunCheck(b){const before=b.ota.latest;b.ota.lastOk=otaCheck(b);b.ota.lastCheck=now||1;b.ota.checkAt=0;if(b.ota.lastOk&&b.ota.latest!==before)b.helloAt=now;return b.ota.lastOk}
+function otaPeerKnows(b,tag){
+ if(!tag||!newer(tag,b.ota.latest||b.fw))return;
+ let t=now;if(b.ota.lastCheck&&now-b.ota.lastCheck<60000)t=b.ota.lastCheck+60000;
+ if(!b.ota.checkAt||b.ota.checkAt>t){b.ota.checkAt=t;}
+}
+function lastUse(b){return Math.max(b.knob.lastUse,b.remoteLastUse)}
+function otaInstall(b){
+ log(b,'k','[ota] installing '+b.ota.latest);
+ cloudStop(b);
+ b.st='ota';b.stAt=now;b.ota.doneAt=now+C.DOWNLOAD;b.ota.target=b.ota.latest;b.ota.status='downloading '+b.ota.latest+'…';
+}
+function otaLoop(b){
+ if(!b.ota.markedGood&&up(b)>C.MARK_GOOD){b.ota.markedGood=true;if(b.pending){b.pending=false;b.ota.trying='';log(b,'g','[ota] new firmware runs fine, keeping it')}}
+ if(!b.wifi.up)return;
+ if(b.ota.installNow){b.ota.installNow=false;if(!b.ota.url)otaRunCheck(b);if(otaAvail(b))return otaInstall(b);if(b.ota.lastOk)b.ota.status='already up to date';return}
+ const last=lastUse(b),checker=isLead(b);
+ const every=!b.ota.lastOk?C.OTA_RETRY:checker?C.OTA_EVERY:C.OTA_BACKUP;
+ const due=(b.ota.checkAt&&up(b)>=0&&now>=(b.ota.checkAt<=C.OTA_FIRST&&!b.ota.lastCheck?b.bootAt+b.ota.checkAt:b.ota.checkAt))||(b.ota.lastCheck&&now-b.ota.lastCheck>=every);
+ if(due&&(!last||now-last>C.OTA_BUSY))otaRunCheck(b);
+ if(b.ota.auto&&b.fw!=='dev'&&otaAvail(b)&&b.ota.markedGood&&b.ota.latest!==b.ota.bad&&now>=b.ota.retryAt){
+  if(!last||now-last>C.OTA_IDLE){b.ota.retryAt=now+3600000;otaInstall(b)}
+ }
+}
+function otaDownloadTick(b){
+ if(!W.router||!W.internet){b.ota.status='install failed: download cut off';log(b,'w','[ota] '+b.ota.status);b.st='run';cloudStart(b);return}
+ if(now>=b.ota.doneAt){
+  log(b,'g','[ota] installed, restarting');b.ota.trying=b.ota.target;b.prevFw=b.fw;b.fw=b.ota.target;b.pending=true;restart(b,'software')
+ }
+}
+
+// ---------------------------------------------------------------- remote access (cloud.h) + broker
+function cloudStop(b){b.mqtt.up=false}
+function cloudStart(b){b.mqtt.nextTry=now}
+function cloudPath(b){return boxOnWifi(b)&&W.internet&&W.broker}
+function buildState(b){return JSON.stringify({box:b.name,acct:b.acct,knob:knobLabel(b),bulbs:b.conns.map(c=>[c.id,c.online,c.on,c.dim])})}
+function publishState(b,force){
+ broker.state[b.id]={box:b.name,acct:b.acct,knob:knobLabel(b),bulbs:b.conns.map((c,i)=>({i,id:c.id,name:bulb(c.id).name,online:c.online,on:c.on,bri:Math.max(1,c.dim)}))};
+ b.mqtt.lastState=buildState(b);b.mqtt.lastPub=now;if(!force)pkt(b,P.server,'var(--cloud)',600);
+}
+function cloudLoop(b){
+ const m=b.mqtt;
+ while(b.cloudQ.length){const d=b.cloudQ.shift();if(d.cmd==='update'){log(b,'k','[cloud] update requested');b.ota.installNow=true}else applySet(b,String(d.i),d.on??-1,d.bri??-1);m.check=0}
+ if(!m.up){
+  if(now>=m.nextTry&&b.wifi.up){
+   if(cloudPath(b)){m.up=true;m.pingAt=now+C.KEEPALIVE;broker.sessions[b.id]={lastHeard:now};broker.online[b.id]='1';log(b,'g','[cloud] connected');publishState(b);m.check=now}
+   else{m.nextTry=now+C.MQTT_RETRY;if(!m.warned){log(b,'w','[cloud] can\'t reach the broker, retrying every 15 s');m.warned=true}}
+  }
+  return;
+ }
+ m.warned=false;
+ if(!b.wifi.up){m.up=false;m.nextTry=now+C.MQTT_RETRY;log(b,'w','[cloud] disconnected (Wi-Fi)');return}
+ if(now>=m.pingAt){if(!cloudPath(b)){m.up=false;m.nextTry=now+C.MQTT_RETRY;log(b,'w','[cloud] disconnected (keep-alive ping got no answer)');return}m.pingAt=now+C.KEEPALIVE}
+ if(m.check&&now-m.check<1000)return;m.check=now||1;
+ const s=buildState(b);
+ if((s!==m.lastState||now-m.lastPub>=C.STATE_EVERY)&&cloudPath(b))publishState(b);
+}
+function brokerTick(){
+ if(!W.broker){broker.sessions={};return}
+ for(const id in broker.sessions){const b=box(id);
+  if(b.mqtt.up&&cloudPath(b))broker.sessions[id].lastHeard=now;
+  else if(now-broker.sessions[id].lastHeard>C.LWT){delete broker.sessions[id];broker.online[id]='0';log(null,'w','Broker: '+b.name+' silent for 90 s → last will: '+b.name+' offline')}
+ }
+}
+function applySet(b,which,on,bri){let n=0;b.conns.forEach((c,i)=>{if(which==='all'||which===String(i)){if(bulbSet(b,c,on,bri))n++}});return n}
+
+// ---------------------------------------------------------------- box life cycle (setup / loop / fail-safes)
+function powerOn(b){b.powered=true;b.reset='power';boot(b)}
+function powerOff(b){b.powered=false;b.st='off';b.wifi.up=false;b.mqtt.up=false;for(const c of b.conns)c.online=false;b.lightsName=false;b.knob.queue=[];b.remoteQ=[];b.cloudQ=[];log(b,'w','— power off —')}
+function restart(b,reason){b.reset=reason;b.wifi.up=false;b.mqtt.up=false;b.lightsName=false;for(const c of b.conns)c.online=false;boot(b)}
+function crash(b){if(!b.powered||b.st==='off')return;log(b,'w','Guru Meditation Error: panic, restarting');
+ if(b.pending){log(b,'w','bootloader: new firmware never confirmed → going back to '+b.prevFw);b.fw=b.prevFw;b.pending=false}
+ restart(b,'crash')}
+function boot(b){
+ b.st='boot';b.stAt=now;b.bootAt=now;b.safe=false;b.peers={};b.helloAt=0;b.leadSince=0;b.lightsName=false;b.zbUpAt=0;
+ const k=b.knob;Object.assign(k,{pending:0,queue:[],focus:-1,lastUse:0,level:0,dirty:false,lastTurn:-1e9,restore:[],lastInput:'nothing yet'});
+ b.ota={...b.ota,latest:'',url:false,status:'not checked yet',checkAt:C.OTA_FIRST,lastCheck:0,lastOk:false,installNow:false,retryAt:0,markedGood:false};
+ b.mqtt={up:false,nextTry:0,pingAt:0,lastState:'',lastPub:0,check:0};
+ for(const c of b.conns)Object.assign(c,{online:false,nextConnect:0,retryDelay:5000,ping:0,wantOn:-1,checkAt:0});
+ log(b,'','=== ESP32 AiDot controller === (reset: '+b.reset+')');
+}
+function setup(b){ // runs when boot finishes
+ const crashR=b.reset==='crash';
+ if(!crashR)b.crashCount=0;else{b.crashCount++;log(b,'w','[safe] restarted after a crash, '+b.crashCount+' in a row')}
+ // otaBegin: a release that was being tried but isn't running → remember it as bad
+ if(b.ota.trying&&b.ota.trying!==b.fw){b.ota.bad=b.ota.trying;b.ota.trying='';log(b,'w','[ota] '+b.ota.bad+" didn't start, went back to "+b.fw+"; it won't be installed automatically")}
+ log(b,'','[ota] firmware '+b.fw);
+ if(b.crashCount>=C.CRASH_LIMIT){b.safe=true;log(b,'w','[safe] crashed several times in a row - starting the setup network only');startPortal(b,true);return}
+ b.st='join';b.stAt=now;log(b,'','[wifi] joining home Wi-Fi…');
+ const rel=W.published.find(r=>r.tag===b.fw);
+ if(b.pending&&rel&&rel.bad)at(1500,()=>{if(b.st!=='off'&&b.fw===rel.tag&&b.pending)crash(b)});
+}
+function startRun(b){
+ b.st='run';b.stAt=now;b.wifi.up=true;b.wifi.downSince=0;
+ log(b,'g','[wifi] connected → http://'+b.id+'.local');
+ b.disc={next:now,fast:5};b.helloAt=now;b.zbUpAt=b.remote?now+C.ZB_UP:-1;cloudStart(b);
+ if(b.remote)at(C.ZB_UP,()=>{if(b.st==='run'&&b.bootAt<=now)log(b,'g','[zigbee] network up, remote paired')});
+}
+function startPortal(b,idleReboot){
+ b.st='portal';b.stAt=now;b.portal.idleAt=idleReboot?now+C.PORTAL_IDLE:0;b.portal.retryAt=now+C.PORTAL_RETRY;b.portal.joinAt=0;
+ log(b,'w',"[setup] can't reach the Wi-Fi: open network \"ESP32\" is up (retrying the saved Wi-Fi every 30 s)");
+}
+function tickBox(b){
+ if(!b.powered||b.st==='off')return;
+ if(b.st==='boot'){if(now-b.stAt>=C.BOOT)setup(b);return}
+ if(b.st==='join'){if(W.router&&now-b.stAt>=C.JOIN)startRun(b);else if(now-b.stAt>=C.WIFI_JOIN){log(b,'w',"[wifi] couldn't connect, starting setup portal (will retry in 3 min)");startPortal(b,true)}return}
+ if(b.st==='portal'){
+  if(b.portal.idleAt&&now>=b.portal.idleAt){b.portal.idleAt=now+60000;log(b,'','[setup] nobody on the setup network: restarting to try again');return restart(b,'software')}
+  if(!b.safe&&b.portal.idleAt){
+   if(b.portal.joinAt&&now>=b.portal.joinAt){log(b,'g','[wifi] home Wi-Fi is back - restarting normally');return restart(b,'software')}
+   if(now>=b.portal.retryAt){b.portal.retryAt=now+C.PORTAL_RETRY;if(W.router&&!b.portal.joinAt)b.portal.joinAt=now+C.JOIN}
+  }
+  return;
+ }
+ if(b.st==='ota'){otaDownloadTick(b);return}
+ // ---- loop() in normal mode ----
+ // failsafeLoop
+ if(b.crashCount&&up(b)>C.CRASH_FORGET)b.crashCount=0;
+ if(!W.router){
+  if(b.wifi.up){b.wifi.up=false;b.wifi.downSince=now;b.wifi.retryAt=now+10000;log(b,'w','[wifi] connection lost - retrying')}
+  else if(now-b.wifi.downSince>C.WIFI_LOST){log(b,'w','[wifi] still down after 2 min - restarting');return restart(b,'software')}
+  else if(now>=b.wifi.retryAt)b.wifi.retryAt=now+15000;
+ }else if(!b.wifi.up){
+  if(now>=b.wifi.retryAt){b.wifi.up=true;log(b,'g','[wifi] back');b.disc={next:now,fast:5};b.wifi.downSince=0}
+ }
+ otaLoop(b);if(b.st!=='run')return;
+ bulbsLoop(b);discoveryLoop(b);knobLoop(b);
+ if(b.wifi.up)homeLoop(b);else{b.lightsName=false}
+ cloudLoop(b);
+ if(b.remote&&b.zbUpAt>=0&&now>=b.zbUpAt)remoteLoop(b);
+}
+
+// ---------------------------------------------------------------- world faults
+function setRouter(on){if(W.router===on)return;W.router=on;log(null,on?'g':'w','Router '+(on?'back on':'off'))}
+function setInternet(on){if(W.internet===on)return;W.internet=on;log(null,on?'g':'w','Internet '+(on?'back':'down'))}
+function setBroker(on){if(W.broker===on)return;W.broker=on;log(null,on?'g':'w','Broker server '+(on?'back up':'down'))}
+function setBulbPower(bl,on){if(bl.powered===on)return;bl.powered=on;if(on){bl.epoch++;bl.bootUntil=now+C.BULB_BOOT;bl.on=true;bl.dim=100;log(null,'g',bl.name+' bulb has power again (comes on at 100%)')}else log(null,'w',bl.name+' bulb lost power')}
+function publish(bad){
+ if(W.building)return;
+ const p=ghLatest().tag.slice(1).split('.').map(Number);const tag='v'+p[0]+'.'+p[1]+'.'+(p[2]+1);
+ W.building={tag,bad,doneAt:now+C.BUILD};log(null,'k','GitHub: tag '+tag+' pushed'+(bad?' (this build crashes on start)':'')+', building all boards (~3 min)');
+}
+
+// ---------------------------------------------------------------- main tick
+function step(dt){
+ const end=now+dt;
+ while(now<end){
+  const s=Math.min(50,end-now);now+=s;
+  timers.sort((a,b)=>a.at-b.at);while(timers.length&&timers[0].at<=now){const t=timers.shift();t.fn()}
+  if(W.building&&now>=W.building.doneAt){W.published.push({tag:W.building.tag,bad:W.building.bad});log(null,'g','GitHub: release '+W.building.tag+' published with firmware for every board');W.building=null}
+  for(const b of BOXES)tickBox(b);
+  brokerTick();
+ }
+}
+
+// ---------------------------------------------------------------- scene
+const svg=$('#scene');let S={};
+function drawScene(){
+ svg.innerHTML='';
+ const g=(a)=>el('g',a,svg);
+ // outside band
+ el('rect',{x:0,y:0,width:1000,height:170,fill:'var(--sky)'},svg);
+ const cl=g({});
+ el('path',{d:'M120 120 q-40 0 -40 -32 q0 -32 40 -32 q10 -30 50 -28 q34 -26 70 4 q42 -6 44 30 q30 6 26 34 q-4 24 -40 24 z',fill:'var(--panel)',stroke:'var(--line)'},cl);
+ S.netText=el('text',{x:192,y:96,'text-anchor':'middle','font-size':15,'font-weight':600,fill:'var(--ink)'},cl);S.netText.textContent='Internet';
+ S.netX=el('text',{x:192,y:116,'text-anchor':'middle','font-size':13,fill:'var(--bad)'},cl);
+ // github
+ const gh=g({class:'hit'});gh.addEventListener('click',()=>selectThing('github'));
+ el('rect',{x:62,y:128,width:118,height:30,rx:6,fill:'var(--ink)'},gh);
+ S.ghText=el('text',{x:121,y:148,'text-anchor':'middle','font-size':13,fill:'var(--bg)','font-weight':500},gh);
+ // server
+ const sv=g({class:'hit'});sv.addEventListener('click',()=>selectThing('broker'));
+ S.server=el('rect',{x:380,y:30,width:84,height:66,rx:6,fill:'var(--panel)',stroke:'var(--line)'},sv);
+ for(let i=0;i<3;i++)el('rect',{x:390,y:40+i*17,width:64,height:11,rx:2,fill:'var(--bg)',stroke:'var(--line)'},sv);
+ S.serverLed=[0,1,2].map(i=>el('circle',{cx:446,cy:45.5+i*17,r:3,fill:'var(--ok)'},sv));
+ const st=el('text',{x:422,y:114,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},sv);st.textContent='Your server: MQTT broker';
+ // phone away
+ const ph=g({class:'hit'});ph.addEventListener('click',()=>selectThing('phone'));
+ S.phoneG=ph;
+ el('rect',{x:622,y:28,width:40,height:72,rx:8,fill:'var(--ink)'},ph);el('rect',{x:627,y:36,width:30,height:54,rx:3,fill:'var(--bg)'},ph);
+ S.phoneT=el('text',{x:642,y:116,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},ph);
+ // links outside
+ S.lNet=el('line',{x1:500,y1:190,x2:290,y2:100,stroke:'var(--line)','stroke-width':3},svg);
+ S.lSrv=el('line',{x1:300,y1:80,x2:380,y2:63,stroke:'var(--line)','stroke-width':3},svg);
+ S.lPh=el('line',{x1:464,y1:63,x2:622,y2:63,stroke:'var(--line)','stroke-width':2,'stroke-dasharray':'4 6'},svg);
+ // house
+ el('path',{d:'M20 236 L500 172 L980 236 Z',fill:'var(--ink)'},svg);
+ el('rect',{x:30,y:236,width:940,height:390,fill:'var(--wall)',stroke:'var(--ink)','stroke-width':3},svg);
+ el('line',{x1:640,y1:236,x2:640,y2:626,stroke:'var(--ink)','stroke-width':3},svg);
+ el('rect',{x:30,y:600,width:940,height:26,fill:'var(--line)'},svg);
+ const rk=el('text',{x:44,y:262,'font-size':14,fill:'var(--mute)'},svg);rk.textContent="Kim & Chris (shared AiDot account)";
+ const re=el('text',{x:654,y:262,'font-size':14,fill:'var(--mute)'},svg);re.textContent="Emily (her own account)";
+ // router
+ const r=g({class:'hit'});r.addEventListener('click',()=>selectThing('router'));
+ S.wifiArcs=[0,1,2].map(i=>el('path',{d:`M${500-14-i*10} ${196-i*6} q${14+i*10} -${12+i*8} ${28+i*20} 0`,fill:'none',stroke:'var(--wifi)','stroke-width':2.5,'stroke-linecap':'round'},r));
+ el('rect',{x:470,y:200,width:60,height:22,rx:5,fill:'var(--ink)'},r);
+ S.routerLed=el('circle',{cx:520,cy:211,r:3.5,fill:'var(--ok)'},r);
+ const rt_=el('text',{x:500,y:240,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},r);rt_.textContent='Wi-Fi router';
+ // connection lines layer
+ S.links=g({});S.pk=null;
+ // bulbs
+ S.bulbs={};
+ for(const bl of BULBS){
+  const gb=g({class:'hit'});gb.addEventListener('click',()=>selectThing('bulb:'+bl.id));
+  el('line',{x1:bl.x,y1:236,x2:bl.x,y2:bl.y-26,stroke:'var(--ink)','stroke-width':2},gb);
+  const halo=el('circle',{cx:bl.x,cy:bl.y,r:20,fill:'var(--glow)',opacity:0},gb);
+  el('rect',{x:bl.x-9,y:bl.y-30,width:18,height:12,rx:2,fill:'var(--mute)'},gb);
+  const glass=el('circle',{cx:bl.x,cy:bl.y-4,r:15,fill:'var(--panel)',stroke:'var(--ink)','stroke-width':2},gb);
+  const tx=el('text',{x:bl.x,y:bl.y+32,'text-anchor':'middle','font-size':14,'font-weight':500,fill:'var(--ink)'},gb);tx.textContent=bl.name;
+  const st=el('text',{x:bl.x,y:bl.y+49,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},gb);
+  S.bulbs[bl.id]={halo,glass,st,gb};
+ }
+ // remote
+ const rm=g({class:'hit'});rm.addEventListener('click',()=>{document.getElementById('remote').scrollIntoView({behavior:'smooth',block:'center'})});
+ el('rect',{x:52,y:392,width:36,height:62,rx:7,fill:'var(--panel)',stroke:'var(--ink)','stroke-width':2},rm);
+ for(let i=0;i<3;i++)el('rect',{x:58,y:398+i*18,width:24,height:14,rx:3,fill:'var(--bg)',stroke:'var(--line)'},rm);
+ const rmt=el('text',{x:70,y:472,'text-anchor':'middle','font-size':12,fill:'var(--mute)'},rm);rmt.textContent='remote';
+ // boxes
+ S.boxes={};
+ for(const b of BOXES){
+  const gb=g({class:'hit'});gb.addEventListener('click',()=>{sel=b.id;renderAll(true)});
+  el('rect',{x:b.x-70,y:b.y+30,width:140,height:8,fill:'var(--mute)'},gb);
+  const sel_=el('rect',{x:b.x-48,y:b.y-34,width:96,height:64,rx:10,fill:'none',stroke:'var(--acc)','stroke-width':3,opacity:0},gb);
+  const body=el('rect',{x:b.x-40,y:b.y-20,width:80,height:46,rx:7,fill:'var(--panel)',stroke:'var(--ink)','stroke-width':2},gb);
+  const ring=el('circle',{cx:b.x,cy:b.y-20,r:15,fill:'var(--ink)'},gb);
+  const ptr=el('line',{x1:b.x,y1:b.y-20,x2:b.x,y2:b.y-32,stroke:'var(--acc)','stroke-width':3,'stroke-linecap':'round'},gb);
+  const led=el('circle',{cx:b.x+28,cy:b.y+14,r:4,fill:'var(--ok)'},gb);
+  const nm=el('text',{x:b.x,y:b.y+12,'text-anchor':'middle','font-size':15,'font-weight':600,fill:'var(--ink)'},gb);nm.textContent=b.name;
+  const s1=el('text',{x:b.x,y:b.y+56,'text-anchor':'middle','font-size':13,fill:'var(--ink)','font-weight':500},gb);
+  const s2=el('text',{x:b.x,y:b.y+72,'text-anchor':'middle','font-size':12,fill:'var(--mute)'},gb);
+  S.boxes[b.id]={sel:sel_,body,ring,ptr,led,s1,s2};
+ }
+ S.pk=g({});
+}
+function renderScene(){
+ S.netX.textContent=W.internet?'':'✕ down';
+ S.lNet.setAttribute('stroke',W.internet&&W.router?'var(--ink)':'var(--bad)');S.lNet.setAttribute('stroke-dasharray',W.internet?'':'6 6');
+ S.lSrv.setAttribute('stroke',W.broker?'var(--cloud)':'var(--bad)');
+ S.server.setAttribute('stroke',W.broker?'var(--line)':'var(--bad)');S.serverLed.forEach(l=>l.setAttribute('fill',W.broker?'var(--ok)':'var(--bad)'));
+ S.ghText.textContent='GitHub '+ghLatest().tag+(W.building?' (building '+W.building.tag+')':'');
+ S.phoneT.textContent=W.phoneHome?'phone (at home)':'phone (away)';
+ S.phoneG.setAttribute('transform',W.phoneHome?'translate(-120,330)':'');
+ S.wifiArcs.forEach(a=>a.setAttribute('opacity',W.router?1:.12));S.routerLed.setAttribute('fill',W.router?'var(--ok)':'var(--bad)');
+ // links box -> bulb
+ S.links.innerHTML='';
+ for(const b of BOXES)for(const c of b.conns){const bl=bulb(c.id);
+  if(!c.online)continue;
+  el('line',{x1:b.x,y1:b.y-22,x2:bl.x,y2:bl.y+12,stroke:'var(--wifi)','stroke-width':1.6,opacity:.55,'stroke-dasharray':bulbReach(c)?'':'3 5'},S.links);
+ }
+ for(const b of BOXES)if(b.mqtt.up&&cloudPath(b))el('line',{x1:b.x+40,y1:b.y-10,x2:500,y2:222,stroke:'var(--cloud)','stroke-width':1.2,opacity:.45,'stroke-dasharray':'2 4'},S.links);
+ for(const bl of BULBS){const s=S.bulbs[bl.id];
+  const lit=bl.powered&&now>=bl.bootUntil&&bl.on;
+  s.halo.setAttribute('opacity',lit?(.25+.6*bl.dim/100).toFixed(2):0);s.halo.setAttribute('r',lit?18+bl.dim*.32:20);
+  s.glass.setAttribute('fill',lit?'var(--glow)':'var(--panel)');s.glass.setAttribute('stroke',bl.powered?'var(--ink)':'var(--bad)');
+  s.st.textContent=!bl.powered?'no power':now<bl.bootUntil?'starting…':(bl.on?'on '+bl.dim+'%':'off')+(bl.flaky?' · flaky':'');
+  s.st.setAttribute('fill',bl.powered?'var(--mute)':'var(--bad)');
+ }
+ for(const b of BOXES){const s=S.boxes[b.id];
+  s.sel.setAttribute('opacity',sel===b.id?1:0);
+  const col=!b.powered?'var(--line)':b.st==='run'?(b.wifi.up?'var(--ok)':'var(--acc)'):b.st==='portal'?'var(--bad)':'var(--acc)';
+  s.led.setAttribute('fill',col);s.body.setAttribute('opacity',b.powered?1:.45);
+  s.ptr.setAttribute('transform',`rotate(${(b.knob.detents*18)%360} ${b.x} ${b.y-20})`);
+  s.s1.textContent=stLabel(b)+' · '+b.fw;
+  const badges=[];if(b.st==='run'){if(isLead(b))badges.push('lead');if(b.lightsName)badges.push('lights.local');if(b.mqtt.up)badges.push('MQTT')}
+  s.s2.textContent=badges.join(' · ');
+ }
+}
+function stLabel(b){if(!b.powered)return 'unplugged';return {boot:'starting',join:'joining Wi-Fi',run:b.wifi.up?'running':'Wi-Fi lost',portal:b.safe?'safe mode':'setup mode',ota:'updating'}[b.st]||b.st}
+function renderPackets(){
+ S.pk.innerHTML='';const t=rt();
+ packets=packets.filter(p=>t-p.t0<p.ms);
+ for(const p of packets){const f=pos(p.from),to=pos(p.to),u=(t-p.t0)/p.ms;
+  el('circle',{cx:f.x+(to.x-f.x)*u,cy:f.y+(to.y-f.y)*u,r:4.5,fill:p.color},S.pk)}
+}
+
+// ---------------------------------------------------------------- panels
+let uiDirty=true;
+function selectThing(what){
+ if(what.startsWith('bulb:'))selBulb=what.slice(5);
+ const f=document.querySelector('[data-f="'+what+'"]');if(f){f.scrollIntoView({behavior:'smooth',block:'center'});f.animate?.([{background:'color-mix(in srgb,var(--acc) 25%,transparent)'},{background:'transparent'}],{duration:1200})}
+}
+function renderTabs(){
+ $('#boxTabs').innerHTML=BOXES.map(b=>`<button data-b="${b.id}" aria-pressed="${sel===b.id}">${esc(b.name)}</button>`).join('');
+}
+function renderBox(){
+ const b=box(sel),k=b.knob;
+ $('#live').innerHTML=`<div>controls: ${esc(knobLabel(b))}</div><div>last input: ${esc(k.lastInput)}</div><div>noise ignored: ${k.rejected} step${k.rejected===1?'':'s'}${k.rejected&&k.lastRejectWhy?' (last: '+k.lastRejectWhy+')':''}</div><div>${b.st==='run'?'':'⚠ box not running: knob input is lost'}</div>`;
+ const pe=alivePeers(b);
+ const rows=[
+  ['State',stLabel(b)+(b.st==='portal'&&b.portal.idleAt?' · restarts in '+dur(b.portal.idleAt-now):'')+(b.st==='ota'?' · '+Math.round(100*(1-(b.ota.doneAt-now)/C.DOWNLOAD))+'%':'')],
+  ['Board',b.board],['Firmware',b.fw+(b.pending?' (on probation until 60 s)':'')+(b.ota.bad?' · skips '+b.ota.bad:'')],
+  ['Uptime',b.powered&&b.st!=='off'?dur(up(b)):'—'],['Crashes in a row',b.crashCount],
+  ['Other boxes seen',pe.length?pe.map(p=>p.name).join(', '):'none'],
+  ['Role',b.st==='run'&&b.wifi.up?(isLead(b)?'lead box: checks GitHub every 5 min'+(b.lightsName?', is lights.local':''):'follower: told about updates by the lead box'):'—'],
+  ['Updates',b.ota.status+(b.ota.auto?'':' (auto off)')],
+  ['Remote access',b.mqtt.up?'connected':b.st==='run'?'not connected (retry every 15 s)':'—'],
+  ['Its view of its bulbs',b.conns.map(c=>bulb(c.id).name+': '+(c.online?(c.on?c.dim+'%':'off'):'offline')+(c.wantOn>=0?' ⟳':'')).join(' · ')]];
+ $('#boxStatus').innerHTML=rows.map(([a,v])=>`<b>${esc(a)}</b><span>${esc(v)}</span>`).join('');
+}
+function renderKnobSettings(){
+ const b=box(sel),s=b.knob.set;
+ const opt=(arr,cur)=>arr.map(([v,l])=>`<option value="${v}"${v===cur?' selected':''}>${esc(l)}</option>`).join('');
+ $('#knobSet').innerHTML=`
+ <label class="chk"><input type="checkbox" data-k="all"${s.all?' checked':''}> All lights on this account</label>
+ ${b.conns.map(c=>`<label class="chk" style="padding-left:28px"><input type="checkbox" data-t="${c.id}"${s.targets.includes(c.id)?' checked':''}${s.all?' disabled':''}> ${esc(bulb(c.id).name)}</label>`).join('')}
+ <div class="set" style="margin-top:6px">
+  <span>Single click</span><select data-k="click">${opt(ACTIONS,s.click)}</select>
+  <span>Double click</span><select data-k="dbl">${opt(ACTIONS,s.dbl)}</select>
+  <span>Press &amp; hold</span><select data-k="hold">${opt(ACTIONS,s.hold)}</select>
+  <span>Step slow / fast</span><span class="row"><select data-k="slow">${[1,2,3,5,10].map(v=>`<option${v===s.slow?' selected':''}>${v}</option>`).join('')}</select><select data-k="fast">${[2,5,10,15,20,30].map(v=>`<option${v===s.fast?' selected':''}>${v}</option>`).join('')}</select></span>
+ </div>
+ <label class="chk"><input type="checkbox" data-k="reverse"${s.reverse?' checked':''}> Reverse direction</label>
+ <label class="chk"><input type="checkbox" data-k="turnOn"${s.turnOn?' checked':''}> Turning up while off switches the light on</label>
+ <h3>Wiring faults on this box</h3>
+ <label class="chk"><input type="checkbox" data-w="swap"${b.knob.swap?' checked':''}> CLK and DT wires swapped</label>
+ <label class="chk"><input type="checkbox" data-w="noisy"${b.knob.noisy?' checked':''}> Cheap, noisy knob (contact bounce)</label>
+ <label class="chk"><input type="checkbox" data-w="stuck"${b.knob.stuck?' checked':''}> Button stuck pressed / shorted</label>`;
+}
+function renderRemote(){
+ const k=box('kim');
+ $('#remoteLive').textContent='last press: '+k.remoteLast;
+ const opt=(arr,cur)=>arr.map(([v,l])=>`<option value="${v}"${v===cur?' selected':''}>${esc(l)}</option>`).join('');
+ const tg=[['all','All bulbs'],['knob','Knob\'s bulbs'],['@0','Bulb 1 (Living room)'],['@1','Bulb 2 (Bedroom)']];
+ $('#slots').innerHTML='<tr><th>Button</th><th>Press</th><th>Action</th><th>Bulbs</th></tr>'+k.rslots.map((row,bi)=>row.map((s,pi)=>`<tr><td>${pi?'':['Top','Middle','Bottom'][bi]}</td><td>${PRESS[pi]}</td><td><select data-rs="${bi}-${pi}-a" aria-label="Action">${opt(RACTIONS,s.a)}</select></td><td><select data-rs="${bi}-${pi}-t" aria-label="Bulbs">${opt(tg,s.t)}</select></td></tr>`).join('')).join('');
+}
+function renderPhone(){
+ const ph=$('#phone');
+ [...document.querySelectorAll('#phoneTabs button')].forEach(x=>x.setAttribute('aria-pressed',x.dataset.v===phoneView));
+ $('#phoneHome').checked=W.phoneHome;
+ let h='';
+ if(phoneView==='lan'){
+  const lead=BOXES.find(b=>b.lightsName&&boxOnWifi(b));
+  if(!W.phoneHome)h='<div class="bar"><span>lights.local</span></div><p class="note">Only works on the home Wi-Fi. Tick “Phone is at home”, or use the remote dashboard.</p>';
+  else if(!W.router)h='<div class="bar"><span>lights.local</span></div><p class="note">No Wi-Fi: the router is off.</p>';
+  else if(!lead)h='<div class="bar"><span>lights.local</span></div><p class="note">Can’t find lights.local: no box has claimed it yet (a lead box claims it 5 s after it’s up).</p>';
+  else{
+   const boxes=[lead,...alivePeers(lead).filter(boxOnWifi)];
+   h=`<div class="bar"><span>lights.local → ${esc(lead.name)}</span><span>${fmt(now)}</span></div><div class="chips">${boxes.map(b=>`<span class="chip on"><i></i>${esc(b.name)}</span>`).join('')}</div>`;
+   const acc={};for(const b of boxes)(acc[b.acct]=acc[b.acct]||[]).push(b);
+   for(const a in acc){const bs=acc[a],src=bs[0];
+    if(Object.keys(acc).length>1)h+=`<p class="grp">${esc(bs.map(b=>b.name).join(' & '))}</p>`;
+    h+=src.conns.map((c,i)=>{const bl=bulb(c.id);return `<div class="pl${c.online&&c.on?' lit':''}${c.online?'':' off'}"><span class="dot"></span><span>${esc(bl.name)}</span><button data-lan="${src.id}:${i}" ${c.online?'':'disabled'}>${c.online?(c.on?c.dim+'%':'Off'):'Offline'}</button></div>`}).join('');
+   }
+   const kn=boxes.map(b=>b.name+"'s knob: "+knobLabel(b));h+=`<p class="note">${esc(kn.join(' · '))}</p>`;
+  }
+ }else{
+  const conn=W.broker;
+  h=`<div class="bar"><span>${conn?'Connected':'Reconnecting… (broker down)'}</span><span>${fmt(now)}</span></div>`;
+  if(conn){
+   const ids=Object.keys(broker.state);
+   h+=`<div class="chips">${ids.map(id=>`<span class="chip${broker.online[id]==='1'?' on':''}"><i></i>${esc(broker.state[id].box)}</span>`).join('')}</div>`;
+   const acc={};for(const id of ids)(acc[broker.state[id].acct]=acc[broker.state[id].acct]||[]).push(id);
+   for(const a in acc){const ids2=acc[a];const src=ids2.find(id=>broker.online[id]==='1')||ids2[0];const on=broker.online[src]==='1';const st=broker.state[src];
+    h+=`<p class="grp">${esc(ids2.map(id=>broker.state[id].box).join(' & '))}${on?'':' · offline, last known state'}</p>`;
+    h+=st.bulbs.map(x=>`<div class="pl${on&&x.online&&x.on?' lit':''}${on&&x.online?'':' off'}"><span class="dot"></span><span>${esc(x.name)}</span><button data-cl="${src}:${x.i}" ${on&&x.online?'':'disabled'}>${!on?'—':x.online?(x.on?x.bri+'%':'Off'):'Offline'}</button></div>`).join('');
+   }
+   h+=`<p class="note"><button class="btn mini" id="updAll">Update all boxes</button></p>`;
+  }else h+='<p class="note">Your server is down, so the dashboard can’t reach the boxes. Everything at home keeps working.</p>';
+ }
+ ph.innerHTML=h;
+}
+function sw(id,on,label,extra=''){return `<div class="fault" data-f="${id}"><b>${label}</b>${extra}<button class="sw" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-sw="${id}"></button></div>`}
+function renderFaults(){
+ let h=sw('router',W.router,'Wi-Fi router power')+sw('internet',W.internet,'Internet connection')+sw('broker',W.broker,'Your server (MQTT broker)')+
+ `<div class="fault" data-f="github"><b>GitHub release (${esc(ghLatest().tag)})</b><button class="btn mini" data-pub="good">Publish update</button><button class="btn mini" data-pub="bad">Publish a broken one</button></div>`;
+ for(const b of BOXES)h+=sw('box:'+b.id,b.powered,b.name+"'s box power",`<button class="btn mini" data-crash="${b.id}">Crash it</button>`);
+ for(const bl of BULBS)h+=sw('bulb:'+bl.id,bl.powered,bl.name+' bulb power',`<label class="chk mini"><input type="checkbox" data-flaky="${bl.id}"${bl.flaky?' checked':''}> flaky</label>`);
+ $('#faults').innerHTML=h;
+}
+const SCEN=[
+ ['Power cut (2 min)','Everything off. Boxes and bulbs come back first, the router 90 s later.',()=>{setRouter(false);BULBS.forEach(b=>setBulbPower(b,false));BOXES.forEach(b=>b.powered&&powerOff(b));at(120000,()=>{BULBS.forEach(b=>setBulbPower(b,true));BOXES.forEach(powerOn)});at(210000,()=>setRouter(true))}],
+ ['Router restarts','Router off for 60 s.',()=>{setRouter(false);at(60000,()=>setRouter(true))}],
+ ['Router off for 4 min','Longer than the boxes wait (2 min) before restarting.',()=>{setRouter(false);at(240000,()=>setRouter(true))}],
+ ['Internet down (5 min)','Wi-Fi stays up.',()=>{setInternet(false);at(300000,()=>setInternet(true))}],
+ ['Server down (5 min)','The MQTT broker on your server stops.',()=>{setBroker(false);at(300000,()=>setBroker(true))}],
+ ['Unplug Emily’s box','And plug it back in after 3 min.',()=>{const e=box('emily');if(e.powered)powerOff(e);at(180000,()=>powerOn(e))}],
+ ['Kim crashes 3 times','Crash loop → safe mode.',()=>{const k=box('kim');crash(k);let n=1;const again=()=>{if(n++<3&&k.st!=='off'){crash(k);at(4000,again)}};at(4000,again)}],
+ ['Publish an update','New release; watch it spread.',()=>publish(false)],
+ ['Publish a broken update','It crashes on start; watch the rollback.',()=>publish(true)],
+ ['Living room bulb loses power','For 3 minutes. Try the knob meanwhile.',()=>{const b=bulb('b1');setBulbPower(b,false);at(180000,()=>setBulbPower(b,true))}],
+ ['Flaky bedroom bulb','Ignores half the commands.',()=>{bulb('b2').flaky=!bulb('b2').flaky;renderFaults()}]];
+function renderScen(){$('#scen').innerHTML=SCEN.map((s,i)=>`<button class="btn" data-sc="${i}">${esc(s[0])}<small>${esc(s[1])}</small></button>`).join('')}
+function renderLog(){
+ if(!logDirty)return;logDirty=false;
+ const f=$('#logFilter').value,box_=$('#log');const stick=box_.scrollTop+box_.clientHeight>=box_.scrollHeight-30;
+ box_.innerHTML=logLines.filter(l=>!f||l.b===f||!l.b).slice(-300).map(l=>`<span class="t">${fmt(l.t)}</span> <span class="${l.cls}">${esc(l.msg)}</span>`).join('\n');
+ if(stick)box_.scrollTop=box_.scrollHeight;
+}
+function renderWave(){
+ const k=box(sel).knob,w=$('#wave');w.innerHTML='';
+ const tr=k.trace.length?k.trace:[3,3,3,3];const n=Math.max(tr.length,24),dx=300/n;
+ const line=(bit,y0,c)=>{let d='';tr.forEach((s,i)=>{const v=(s>>bit)&1;const y=v?y0:y0+18;d+=(i?'L':'M')+(i*dx)+' '+y+' L'+((i+1)*dx)+' '+y+' '});el('path',{d,fill:'none',stroke:c,'stroke-width':2},w)};
+ line(1,6,'var(--acc)');line(0,38,'var(--wifi)');
+ $('#waveNote').innerHTML=`Orange = signal on the <b>CLK</b> pin, blue = <b>DT</b>. Clockwise, CLK changes first.${k.swap?' <b style="color:var(--bad)">Wires swapped: clockwise reads as anticlockwise. Tick “Reverse direction” or swap the wires.</b>':''}`;
+}
+function renderKnob(){
+ const s=$('#knob');s.innerHTML='';const k=box(sel).knob;
+ el('circle',{cx:85,cy:85,r:80,fill:'var(--line)'},s);
+ for(let i=0;i<20;i++){const a=i*18*Math.PI/180;el('line',{x1:85+70*Math.sin(a),y1:85-70*Math.cos(a),x2:85+78*Math.sin(a),y2:85-78*Math.cos(a),stroke:'var(--mute)','stroke-width':2},s)}
+ el('circle',{cx:85,cy:85,r:62,fill:'var(--ink)'},s);
+ S.kp=el('g',{},s);el('line',{x1:85,y1:85,x2:85,y2:32,stroke:'var(--acc)','stroke-width':6,'stroke-linecap':'round'},S.kp);
+ S.kp.setAttribute('transform',`rotate(${dragAngle} 85 85)`);
+}
+function renderAll(full){
+ if(full){renderTabs();renderKnobSettings();renderRemote();renderFaults();renderKnob()}
+ renderBox();renderPhone();renderScene();renderWave();
+}
+
+// ---------------------------------------------------------------- input wiring
+let dragAngle=0,dragAcc=0,dragLast=null;
+const knobEl=$('#knob');
+const angleOf=e=>{const r=knobEl.getBoundingClientRect();return Math.atan2(e.clientX-(r.left+r.width/2),-(e.clientY-(r.top+r.height/2)))*180/Math.PI};
+knobEl.addEventListener('pointerdown',e=>{knobEl.setPointerCapture(e.pointerId);dragLast=angleOf(e)});
+knobEl.addEventListener('pointermove',e=>{if(dragLast===null)return;const a=angleOf(e);let d=a-dragLast;if(d>180)d-=360;if(d<-180)d+=360;dragLast=a;dragAngle+=d;dragAcc+=d;
+ while(dragAcc>=18){dragAcc-=18;detent(box(sel),1)}while(dragAcc<=-18){dragAcc+=18;detent(box(sel),-1)}
+ S.kp&&S.kp.setAttribute('transform',`rotate(${dragAngle} 85 85)`)});
+['pointerup','pointercancel'].forEach(t=>knobEl.addEventListener(t,()=>{dragLast=null}));
+const clicks=(dir,n,gap)=>{for(let i=0;i<n;i++)setTimeout(()=>{detent(box(sel),dir);dragAngle+=18*dir;S.kp&&S.kp.setAttribute('transform',`rotate(${dragAngle} 85 85)`)},i*gap)};
+$('#cw1').onclick=()=>clicks(1,1,0);$('#ccw1').onclick=()=>clicks(-1,1,0);$('#cwF').onclick=()=>clicks(1,10,22);$('#ccwF').onclick=()=>clicks(-1,10,22);
+const pr=$('#press');
+pr.addEventListener('pointerdown',e=>{pr.setPointerCapture(e.pointerId);pr.classList.add('down');setRaw(box(sel),true);if(box(sel).knob.noisy)setTimeout(()=>detent(box(sel),Math.random()<.5?1:-1,true),8)});
+['pointerup','pointercancel'].forEach(t=>pr.addEventListener(t,()=>{pr.classList.remove('down');setRaw(box(sel),false)}));
+// remote buttons: tap / double / hold, like the TS0043 decides itself
+$('#remote').innerHTML=['Top','Middle','Bottom'].map((n,i)=>`<button class="rb" data-rb="${i}">${n}</button>`).join('');
+for(const btn of document.querySelectorAll('.rb')){
+ let downAt=0,holdT=0,tapT=0,taps=0;const i=+btn.dataset.rb;
+ btn.addEventListener('pointerdown',e=>{btn.setPointerCapture(e.pointerId);btn.classList.add('down');downAt=rt();holdT=setTimeout(()=>{holdT=0;taps=0;clearTimeout(tapT);remotePress(i,2)},800)});
+ const upH=()=>{btn.classList.remove('down');if(!holdT)return;clearTimeout(holdT);holdT=0;taps++;clearTimeout(tapT);
+  if(taps>=2){taps=0;remotePress(i,1)}else tapT=setTimeout(()=>{if(taps===1)remotePress(i,0);taps=0},350)};
+ btn.addEventListener('pointerup',upH);btn.addEventListener('pointercancel',()=>{btn.classList.remove('down');clearTimeout(holdT);holdT=0});
+}
+document.addEventListener('click',e=>{
+ const t=e.target.closest('button,input');if(!t)return;
+ if(t.dataset.b){sel=t.dataset.b;renderAll(true)}
+ else if(t.dataset.s!==undefined){speed=+t.dataset.s;renderSpeed()}
+ else if(t.dataset.sw){const id=t.dataset.sw,v=t.getAttribute('aria-checked')!=='true';
+  if(id==='router')setRouter(v);else if(id==='internet')setInternet(v);else if(id==='broker')setBroker(v);
+  else if(id.startsWith('box:')){const b=box(id.slice(4));v?powerOn(b):powerOff(b)}
+  else if(id.startsWith('bulb:'))setBulbPower(bulb(id.slice(5)),v);
+  renderFaults()}
+ else if(t.dataset.crash){crash(box(t.dataset.crash))}
+ else if(t.dataset.pub){publish(t.dataset.pub==='bad')}
+ else if(t.dataset.sc){SCEN[+t.dataset.sc][2]();log(null,'k','Scenario: '+SCEN[+t.dataset.sc][0]);renderFaults()}
+ else if(t.dataset.lan){const[id,i]=t.dataset.lan.split(':');const b=box(id),c=b.conns[+i];pkt(W.phoneHome?{x:522,y:398}:P.phoneAway,b,'var(--mute)');if(boxOnWifi(b))applySet(b,i,c.on?0:1,-1)}
+ else if(t.dataset.cl){const[id,i]=t.dataset.cl.split(':');const st=broker.state[id].bulbs[+i];pkt(P.phoneAway,P.server,'var(--cloud)');
+  if(W.broker){const b=box(id);if(broker.sessions[id]&&b.mqtt.up&&cloudPath(b)){pkt(P.server,b,'var(--cloud)',600);b.cloudQ.push({i:+i,on:st.on?0:1})}else log(null,'w','Dashboard: command to '+b.name+' went nowhere (not connected to the broker)')}}
+ else if(t.id==='updAll'){for(const id in broker.state){const b=box(id);if(broker.online[id]==='1'&&b.mqtt.up&&cloudPath(b))b.cloudQ.push({cmd:'update'})}log(null,'k','Dashboard: update all boxes')}
+ else if(t.dataset.v){phoneView=t.dataset.v}
+});
+document.addEventListener('change',e=>{
+ const t=e.target,b=box(sel),s=b.knob.set;
+ if(t.dataset.k){const k=t.dataset.k;if(t.type==='checkbox')s[k]=t.checked;else s[k]=['slow','fast'].includes(k)?+t.value:t.value;if(k==='all')renderKnobSettings();b.knob.focus=-1}
+ else if(t.dataset.t){s.targets=t.checked?[...new Set([...s.targets,t.dataset.t])]:s.targets.filter(x=>x!==t.dataset.t)}
+ else if(t.dataset.w){b.knob[t.dataset.w]=t.checked;if(t.dataset.w==='stuck')setRaw(b,false)}
+ else if(t.dataset.flaky){bulb(t.dataset.flaky).flaky=t.checked}
+ else if(t.dataset.rs){const[bi,pi,f]=t.dataset.rs.split('-');box('kim').rslots[bi][pi][f]=t.value}
+ else if(t.id==='phoneHome'){W.phoneHome=t.checked}
+ else if(t.id==='logFilter'){logDirty=true}
+});
+$('#logFilter').innerHTML='<option value="">everything</option>'+['kim','chris','emily'].map(id=>`<option value="${id}">${id[0].toUpperCase()+id.slice(1)}'s box only</option>`).join('');
+$('#logClear').onclick=()=>{logLines=[];logDirty=true};
+$('#reset').onclick=()=>{init()};
+function renderSpeed(){for(const b of document.querySelectorAll('#speeds button'))b.setAttribute('aria-pressed',+b.dataset.s===speed)}
+
+// ---------------------------------------------------------------- run
+let last=rt(),acc=0;
+function frame(){
+ const t=rt(),dt=Math.min(250,t-last);last=t;
+ if(speed>0)step(dt*speed);
+ $('#clock').textContent=fmt(now)+(speed?'':' ⏸');
+ renderPackets();
+ acc+=dt;if(acc>120||uiDirty){acc=0;uiDirty=false;renderBox();renderPhone();renderScene();renderWave();renderRemote_live()}
+ renderLog();
+ requestAnimationFrame(frame);
+}
+function renderRemote_live(){$('#remoteLive').textContent='last press: '+box('kim').remoteLast}
+init();renderScen();renderSpeed();requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

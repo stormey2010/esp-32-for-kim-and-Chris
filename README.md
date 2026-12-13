@@ -36,6 +36,10 @@ Open any of these in a browser on the home Wi-Fi. **Every box shows the same das
 - These `.local` / IP addresses only work on the home Wi-Fi. **From anywhere else, use the remote dashboard: https://stormey2010.github.io/esp-32-for-kim-and-Chris/** (needs the one-time setup below).
 - Very first setup (or after **Erase everything**): the box makes its own open Wi-Fi called `ESP32`; join it and go to **http://192.168.4.1**. See [section 5](#5-first-time-setup).
 
+### Simulator
+
+**https://stormey2010.github.io/esp-32-for-kim-and-Chris/simulator.html** is an interactive model of all three boxes, the bulbs, the remote, the router and your server. Turn and press the knobs, press remote buttons, change settings, and break things (power cuts, router or internet outages, crashes, broken updates, flaky bulbs, swapped knob wires) to see what the firmware does. It uses the same rules and timers as the code, and runs up to 60× faster.
+
 ### Remote access from anywhere (one-time setup, about 10 minutes)
 
 The boxes can't be opened directly from outside the house (the router blocks that, which keeps them safe). Instead, each box keeps a private, encrypted connection open to a free **MQTT broker** (a small message relay in the cloud), and the remote dashboard talks to the boxes through it. Nothing on the router needs changing, and it's free.
@@ -387,7 +391,7 @@ After the first USB flash you never need the cable again.
 - **Install updates automatically** (on by default): one box per home checks GitHub every 5 minutes (the others check every 6 hours as a backup) and tells the others the moment there's a new release. Each box installs once its knob and remote have been unused for 1 minute, then restarts (about 30 s; the lights stay as they are). It doesn't even check while someone is turning the knob, so it never stutters.
 - **Boxes in this home**: every box's version, and **Update all boxes now**, which makes every box with an update install it right away.
 - **Upload a file:** install a `.bin` from your browser, for example `.pio/build/xiao-esp32c6/firmware.bin` after building in PlatformIO, or `firmware-<board>.bin` from a release.
-- **Safety net:** a new firmware has to run for 60 seconds before it's kept. If it crashes or restarts before then, the ESP32 goes back to the previous firmware by itself.
+- **Safety net:** a new firmware has to run for 60 seconds before it's kept. If it crashes or restarts before then, the ESP32 goes back to the previous firmware by itself. It then remembers that release as bad and **won't install it automatically again** (so a broken release can't cause a restart loop); publish a newer version to fix it, or press **Install now** to retry it on purpose.
 
 **Publishing an update (maintainer):**
 1. Commit and push your changes.

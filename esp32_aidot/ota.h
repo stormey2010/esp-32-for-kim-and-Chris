@@ -50,6 +50,10 @@ static const uint32_t OTA_BUSY_MS = 30UL * 1000;                   // don't even
 static const uint32_t OTA_MARK_GOOD_MS = 60000;
 
 static bool g_otaAuto = true;
+// A release that was installed but didn't start (the bootloader went back to the old firmware) is
+// remembered and never installed automatically again, so a broken release can't loop forever.
+static String g_otaTrying;  // release being installed / on probation ("" = none)
+static String g_otaBad;     // release that failed to start here
 static String g_otaLatest;      // newest release tag seen on GitHub
 static String g_otaLatestUrl;   // its .bin for this board ("" = none)
 static String g_otaStatus = "not checked yet";
@@ -141,6 +145,8 @@ static bool otaCheck() {
     if (String(a["name"] | "") == "firmware-" FW_ENV ".bin") g_otaLatestUrl = a["browser_download_url"] | "";
   }
   if (!g_otaLatestUrl.length()) g_otaStatus = "latest release " + g_otaLatest + " has no file for this board";
+  else if (otaUpdateAvailable() && g_otaLatest == g_otaBad)
+    g_otaStatus = g_otaLatest + " failed to start on this box, so it's skipped (Install now retries it)";
   else if (otaUpdateAvailable()) g_otaStatus = "update available: " + g_otaLatest;
   else g_otaStatus = "up to date";
   Serial.printf("[ota] running %s, latest %s: %s\n", FW_VERSION, g_otaLatest.c_str(), g_otaStatus.c_str());
@@ -225,12 +231,33 @@ static void otaInstallFile(const String& url) {
     Serial.println("[ota] " + g_otaStatus);
     return;
   }
+  {
+    Preferences p;  // remember what we're trying, to spot a rollback at the next start
+    p.begin("ota", false);
+    p.putString("try", g_otaLatest);
+    p.end();
+  }
   Serial.println("[ota] installed, restarting");
   delay(200);
   ESP.restart();
 }
 
 static void otaBegin(uint32_t (*lastUseMs)()) {
+  {
+    Preferences p;
+    p.begin("ota", false);
+    g_otaTrying = p.getString("try", "");
+    g_otaBad = p.getString("bad", "");
+    if (g_otaTrying.length() && g_otaTrying != FW_VERSION) {  // it was installed but we're not running it
+      g_otaBad = g_otaTrying;
+      g_otaTrying = "";
+      p.putString("bad", g_otaBad);
+      p.remove("try");
+      Serial.printf("[ota] %s didn't start, went back to %s; it won't be installed automatically\n",
+                    g_otaBad.c_str(), FW_VERSION);
+    }
+    p.end();
+  }
   g_otaLastUseMs = lastUseMs;
   otaLoadSettings();
   Serial.printf("[ota] firmware %s (%s)\n", FW_VERSION, FW_ENV);
@@ -244,6 +271,11 @@ static void otaLoop(bool online) {
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
         st == ESP_OTA_IMG_PENDING_VERIFY) {
       esp_ota_mark_app_valid_cancel_rollback();
+      Preferences p;
+      p.begin("ota", false);
+      p.remove("try");
+      p.end();
+      g_otaTrying = "";
       Serial.println("[ota] new firmware runs fine, keeping it");
     }
   }
@@ -266,6 +298,7 @@ static void otaLoop(bool online) {
   // Auto-install release builds only (a "dev" build was flashed by hand on purpose), and only
   // when nobody has touched the knob or remote for a minute.
   if (g_otaAuto && String(FW_VERSION) != "dev" && otaUpdateAvailable() && g_otaMarkedGood &&
+      g_otaLatest != g_otaBad &&
       (int32_t)(now - g_otaRetryAt) >= 0) {
     if (!last || now - last > OTA_IDLE_MS) {
       g_otaRetryAt = now + 3600000UL;  // only reached if the install fails
