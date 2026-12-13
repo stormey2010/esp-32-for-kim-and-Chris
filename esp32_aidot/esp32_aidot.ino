@@ -61,6 +61,9 @@ static bool g_safeMode = false;
 // Survives a crash/watchdog reset (but not power-off), so we can spot a boot loop.
 RTC_NOINIT_ATTR static uint32_t g_crashMagic, g_crashCount;
 
+static void addKnobBulbPicker(String& h);  // below, with the knob page
+static void readKnobBulbPicker();
+
 // ------------------------------------------------------------------ storage
 
 static void loadSettings() {
@@ -164,13 +167,21 @@ static bool syncFromCloud() {
 static void sendSetupPage() {
   String h = pageHead("AiDot Setup");
   h.reserve(9000);
-  h += F("<h1>Setup</h1><form method=\"post\" action=\"/save\">");
+  h += F("<h1>Settings</h1>");
+  if (!g_portal) {
+    if (g_server.hasArg("saved")) h += F("<div class=\"card\">Saved ✓</div>");
+    h += F("<form method=\"post\" action=\"/setup/lights\">");
+    addKnobBulbPicker(h);
+    h += F("<button type=\"submit\" style=\"width:100%;margin:-4px 0 12px\">Save lights</button></form>"
+           "<script>g()</script>");
+  }
+  h += F("<form method=\"post\" action=\"/save\">");
   h += F("<label>Box name</label><input type=\"text\" name=\"name\" maxlength=\"20\" "
-         "placeholder=\"e.g. Chris\" value=\"");
+         "placeholder=\"e.g. Kim, Chris or Emily\" value=\"");
   h += htmlEscape(g_boxName);
   h += F("\"><p class=\"hint\">Its address becomes http://");
   h += g_hostname;
-  h += F(".local (from the name). Boxes on the same Wi-Fi show up together.</p>");
+  h += F(".local (from the name). All boxes on the same Wi-Fi share one lights page.</p>");
   h += F("<label>Wi-Fi network</label><input type=\"text\" name=\"ssid\" list=\"nets\" required value=\"");
   h += htmlEscape(g_cfg.wifiSsid);
   h += F("\"><datalist id=\"nets\">");
@@ -179,7 +190,9 @@ static void sendSetupPage() {
   h += g_cfg.wifiPass.length() ? F("(unchanged)") : F("");
   h += F("\"><p class=\"hint\">2.4 GHz networks only — the ESP32 can't see 5 GHz.</p>");
 
-  h += F("<label>AiDot app email</label><input type=\"email\" name=\"email\" required value=\"");
+  h += F("<p class=\"hint\" style=\"margin-top:18px\">Boxes signed in to the <b>same AiDot account</b> "
+         "share their lights (e.g. Kim &amp; Chris). A box on a different account (e.g. Emily) gets its "
+         "own section on the lights page.</p><label>AiDot app email</label><input type=\"email\" name=\"email\" required value=\"");
   h += htmlEscape(g_cfg.email);
   h += F("\"><label>AiDot app password</label><input type=\"password\" name=\"apass\" placeholder=\"");
   h += g_cfg.password.length() ? F("(unchanged)") : F("");
@@ -256,6 +269,17 @@ static void handleSave() {
   }
 }
 
+// Which AiDot account this box uses, as a short fingerprint (not the email), so the shared lights
+// page can put boxes on the same account together.
+static String accountTag() {
+  if (!g_userId.length()) return "";
+  uint32_t h = 2166136261u;  // FNV-1a
+  for (char c : g_userId) h = (h ^ (uint8_t)c) * 16777619u;
+  char b[9];
+  snprintf(b, sizeof(b), "%08x", (unsigned)h);
+  return b;
+}
+
 // Let the other boxes' pages (Kim's page showing Chris's lights, and back) use this box's API.
 static void allowPeerPages() {
   const String o = g_server.header("Origin");
@@ -270,6 +294,7 @@ static void handleState() {
   JsonDocument d;
   d["status"] = g_status;
   d["box"] = homeDisplayName();
+  d["acct"] = accountTag();
   homePeersJson(d["peers"].to<JsonArray>());
   d["knob"] = knobTargetLabel();
   d["remote"] = (bool)HAS_ZIGBEE_REMOTE;
@@ -354,6 +379,50 @@ static void addRange(String& h, const char* name, const char* label, int value, 
   h += F("').textContent=this.value\">");
 }
 
+// "Lights this box controls": shown on the Knob page and in Settings (same setting).
+static void addKnobBulbPicker(String& h) {
+  h += F("<div class=\"card\"><b>Lights this box controls</b>"
+         "<label style=\"color:inherit\"><input type=\"radio\" name=\"grp\" value=\"all\" onchange=\"g()\"");
+  if (g_knob.allBulbs) h += F(" checked");
+  h += F("> <b>All lights on this account</b> &mdash; new ones join automatically</label>"
+         "<label style=\"color:inherit\"><input type=\"radio\" name=\"grp\" value=\"pick\" onchange=\"g()\"");
+  if (!g_knob.allBulbs) h += F(" checked");
+  h += F("> <b>Only these lights:</b></label><div id=\"pick\" style=\"padding-left:24px\">");
+  const String picked = "," + g_knob.targets + ",";
+  for (int i = 0; i < g_bulbCount; i++) {
+    const Bulb& b = g_bulbs[i];
+    h += F("<label style=\"color:inherit\"><input type=\"checkbox\" name=\"t\" value=\"");
+    h += htmlEscape(b.cfg.id);
+    h += picked.indexOf("," + b.cfg.id + ",") >= 0 ? F("\" checked> ") : F("\"> ");
+    h += htmlEscape(b.cfg.name);
+    h += F("</label>");
+  }
+  if (!g_bulbCount) h += F("<p class=\"hint\">No lights found yet.</p>");
+  h += F("</div><p class=\"hint\">The knob turns these on, off and dims them together.");
+#if HAS_ZIGBEE_REMOTE
+  h += F(" Remote buttons set to “Same bulbs as the knob” use them too; other buttons are set on the "
+         "<a href=\"/remote\">Remote page</a>.");
+#endif
+  h += F(" Only lights on this box's AiDot account are listed.</p></div>"
+         "<script>function g(){const a=document.querySelector('[name=grp][value=all]')"
+         ".checked;document.querySelectorAll('#pick input').forEach(c=>c.disabled=a);"
+         "document.getElementById('pick').style.opacity=a?.5:1}</script>");
+}
+
+// Read the picker's form fields into g_knob (caller saves).
+static void readKnobBulbPicker() {
+  g_knob.allBulbs = g_server.arg("grp") != "pick";
+  if (!g_knob.allBulbs) {  // in "all" mode the boxes are disabled, so keep the old picks
+    String targets;
+    for (int i = 0; i < g_server.args(); i++) {
+      if (g_server.argName(i) != "t") continue;
+      if (targets.length()) targets += ",";
+      targets += g_server.arg(i);
+    }
+    g_knob.targets = targets;
+  }
+}
+
 static void sendKnobPage() {
   String h = pageHead("Knob Settings");
   h.reserve(7000);
@@ -370,27 +439,7 @@ static void sendKnobPage() {
   h += KNOB_PIN_SW;
   h += F("</p></div><form method=\"post\" action=\"/knob\">");
 
-  h += F("<div class=\"card\"><b>Bulbs this knob controls</b>"
-         "<label style=\"color:inherit\"><input type=\"radio\" name=\"grp\" value=\"all\" onchange=\"g()\"");
-  if (g_knob.allBulbs) h += F(" checked");
-  h += F("> <b>All my bulbs</b> &mdash; new bulbs join automatically</label>"
-         "<label style=\"color:inherit\"><input type=\"radio\" name=\"grp\" value=\"pick\" onchange=\"g()\"");
-  if (!g_knob.allBulbs) h += F(" checked");
-  h += F("> <b>Only these bulbs:</b></label><div id=\"pick\" style=\"padding-left:24px\">");
-  const String picked = "," + g_knob.targets + ",";
-  for (int i = 0; i < g_bulbCount; i++) {
-    const Bulb& b = g_bulbs[i];
-    h += F("<label style=\"color:inherit\"><input type=\"checkbox\" name=\"t\" value=\"");
-    h += htmlEscape(b.cfg.id);
-    h += picked.indexOf("," + b.cfg.id + ",") >= 0 ? F("\" checked> ") : F("\"> ");
-    h += htmlEscape(b.cfg.name);
-    h += F("</label>");
-  }
-  if (!g_bulbCount) h += F("<p class=\"hint\">No bulbs found yet.</p>");
-  h += F("</div><p class=\"hint\">The chosen bulbs act as one group: they turn on, off and dim "
-         "together.</p></div><script>function g(){const a=document.querySelector('[name=grp][value=all]')"
-         ".checked;document.querySelectorAll('#pick input').forEach(c=>c.disabled=a);"
-         "document.getElementById('pick').style.opacity=a?.5:1}</script>");
+  addKnobBulbPicker(h);
 
   h += F("<div class=\"card\"><b>Turning</b>");
   addRange(h, "slow", "Step when turning slowly", g_knob.slowStep, 1, 20, "%");
@@ -429,16 +478,7 @@ static void sendKnobPage() {
 }
 
 static void handleKnobSave() {
-  g_knob.allBulbs = g_server.arg("grp") != "pick";
-  if (!g_knob.allBulbs) {  // in "all" mode the boxes are disabled, so keep the old picks
-    String targets;
-    for (int i = 0; i < g_server.args(); i++) {
-      if (g_server.argName(i) != "t") continue;
-      if (targets.length()) targets += ",";
-      targets += g_server.arg(i);
-    }
-    g_knob.targets = targets;
-  }
+  readKnobBulbPicker();
   g_knob.slowStep = constrain(g_server.arg("slow").toInt(), 1, 20);
   g_knob.fastStep = constrain(g_server.arg("fast").toInt(), 1, 50);
   g_knob.turnOn = g_server.hasArg("turnon");
@@ -805,6 +845,13 @@ static void setupRoutes() {
   });
   g_server.on("/setup", HTTP_GET, sendSetupPage);
   g_server.on("/save", HTTP_POST, handleSave);
+  g_server.on("/setup/lights", HTTP_POST, [] {
+    readKnobBulbPicker();
+    g_knobFocus = -1;
+    knobSaveSettings();
+    g_server.sendHeader("Location", "/setup?saved=1");
+    g_server.send(303, "text/plain", "");
+  });
   g_server.on("/reset", HTTP_POST, handleReset);
   g_server.on("/api/state", HTTP_GET, handleState);
   g_server.on("/api/set", handleSet);  // GET or POST

@@ -11,15 +11,17 @@ A small box with a **knob** (and, on the C6 version, a **wireless 3-button remot
 
 **Which box runs what**
 
-| Box | Home | Board | Firmware (PlatformIO env) | Release file | Box name (Settings) | Address |
+| Box | AiDot account | Board | Firmware (PlatformIO env) | Release file | Box name (Settings) | Address |
 |---|---|---|---|---|---|---|
-| Kim | Kim & Chris | Seeed XIAO ESP32C6 + MOES remote | `xiao-esp32c6` | `firmware-xiao-esp32c6.bin` | `Kim` (automatic) | `http://kim.local` |
-| Chris | Kim & Chris | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | type `Chris` | `http://chris.local` |
-| Emily | Emily (separate) | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | leave empty, or type `Emily` | `http://aidot.local` (or `emily.local`) |
+| Kim | Kim & Chris's (shared) | Seeed XIAO ESP32C6 + MOES remote | `xiao-esp32c6` | `firmware-xiao-esp32c6.bin` | `Kim` (automatic) | `http://kim.local` |
+| Chris | Kim & Chris's (shared) | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | type `Chris` | `http://chris.local` |
+| Emily | Emily's own | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | type `Emily` | `http://emily.local` |
 
-**Boxes on the same Wi-Fi link up by themselves** (no setup): Kim's and Chris's pages each show both boxes at the top and every bulb from both, and they update together. Emily's box is on a different Wi-Fi, so it never sees them and stays on its own.
+**All three boxes are on the same Wi-Fi and share one lights page**, whichever box you open. They find each other by themselves (no setup). The page has one section per AiDot account: **Kim & Chris** (the boxes signed in to the shared account) and **Emily** (her own account). Which account a box uses is just the AiDot login in its Settings.
 
-**Updates:** in each home, one box checks this repo's GitHub Releases **every 5 minutes**. When it finds a new release it tells the other box in the home straight away, and each installs the file for its own board. So you can publish a release from anywhere (phone, laptop, an agent) and every box in every house has it within about 5–10 minutes. See [section 9](#9-firmware-updates).
+**Each box's knob (and Kim's remote) controls lights from its own account only.** Pick which ones in **Settings → Lights this box controls** (also on the Knob page): Kim and Chris choose from the shared lights, Emily from hers.
+
+**Updates:** one box on the Wi-Fi checks this repo's GitHub Releases **every 5 minutes**. When it finds a new release it tells the other boxes straight away, and each installs the file for its own board. So you can publish a release from anywhere (phone, laptop, an agent) and every box has it within about 5–10 minutes. See [section 9](#9-firmware-updates).
 
 > **Moving Emily's box over from esp32-for-emily:** flash `esp32dev` over USB **once** (section 4 or 12). Her Wi-Fi, AiDot login, bulbs and knob settings are kept, because the settings format and flash layout are the same. From then on it updates itself.
 
@@ -181,7 +183,8 @@ On the [Releases page](../../releases), download `firmware-<your board>.bin`. A 
    - your **country** (the same one as in the AiDot app)
 4. Press **Save & connect**. After a few seconds the page shows the ESP32's new address, for example `http://192.168.1.57`. **Write it down or bookmark it.**
 5. Switch your phone or PC back to your normal Wi-Fi and open that address. You should see your bulbs.
-6. Open **Settings** and fill in **Box name**: `Chris` on Chris's box (Kim's C6 is named `Kim` already). The name sets the address (`http://chris.local`) and is what the other box's page shows. Two boxes in the same house must not both be left unnamed, or they'd both answer to `aidot.local`.
+6. Open **Settings** and fill in **Box name**: `Chris` or `Emily` (Kim's C6 is named `Kim` already). The name sets the address (`http://chris.local`) and is what the shared page shows. Don't leave two boxes unnamed, or they'd both answer to `aidot.local`.
+7. Still in Settings, under **Lights this box controls**, tick the lights this box's knob should control and press **Save lights**. For Kim and Chris, sign both boxes in to the **same** AiDot account; Emily's box uses hers.
 
 > **Tip:** in your router's settings, give the ESP32 a fixed IP (a "DHCP reservation") so the address never changes. `http://<name>.local/` (`kim.local`, `chris.local`; `aidot.local` for an unnamed box) also works on most iPhones, Macs and Windows PCs.
 
@@ -225,12 +228,12 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 
 ### Lights (`/`)
 - On/off and brightness for each bulb, All on / All off.
-- **Kim & Chris:** a row of buttons at the top shows both boxes (the highlighted one is the box you're on; tap the other to open its page). Bulbs that only the other box knows about appear underneath as "Chris's lights" / "Kim's lights" and work the same. If both boxes use the same AiDot account, you just see one list. The line under the list says what each box's knob controls.
+- **Every box shows the same page.** The row of buttons at the top lists all boxes (the highlighted one is the box you're on; tap another to open its page). Lights are grouped by AiDot account, **Kim & Chris** and **Emily**, and every light works from any box's page. The line under the list says what each box's knob controls.
 - **Re-sync bulbs from AiDot**: press this after adding, removing or renaming bulbs in the AiDot app.
 
 ### Knob (`/knob`)
 - **Live** box: what the knob controls, the last turn or click, and how many noisy steps it ignored.
-- **Bulbs this knob controls:** **All my bulbs** (new bulbs join automatically) or **Only these bulbs** (tick them). The chosen bulbs act as one group.
+- **Lights this box controls:** **All lights on this account** (new ones join automatically) or **Only these lights** (tick them). The chosen lights act as one group. It's the same setting as in Settings, and only this box's own account's lights are listed.
 - **Step when turning slowly / spinning fast:** for example, 2% per click when slow, up to 10% per click when spinning. Set both the same for fixed steps.
 - **Turning up while off switches the light on:** on by default.
 - **Reverse direction:** tick this if clockwise makes the lights dimmer.
@@ -245,7 +248,8 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 - **Back to default buttons**, and **Forget all remotes** (starts a new Zigbee network, so every remote has to pair again).
 
 ### Settings (`/setup`)
-- **Box name** (sets its `.local` address and how other boxes show it), and the Wi-Fi or AiDot login.
+- **Lights this box controls** (same as on the Knob page) with its own **Save lights** button.
+- **Box name** (sets its `.local` address and how the shared page shows it), and the Wi-Fi or **AiDot login**. Boxes signed in to the same AiDot account are grouped together on the shared page.
 - **Firmware update** (see below).
 - **Erase everything:** wipes all settings (Wi-Fi, login, bulbs, knob, remotes) and goes back to the `ESP32` setup network.
 
@@ -266,14 +270,14 @@ After the first USB flash you never need the cable again.
 **On the ESP32** (Settings → **Firmware update**, or `/update`):
 - Shows the running version and the newest one on GitHub. **Check for updates** and **Install now** work immediately.
 - **Install updates automatically** (on by default): one box per home checks GitHub every 5 minutes (the others check every 6 hours as a backup) and tells the others the moment there's a new release. Each box installs once its knob and remote have been unused for 1 minute, then restarts (about 30 s; the lights stay as they are). It doesn't even check while someone is turning the knob, so it never stutters.
-- **Boxes in this home** (Kim & Chris): every box's version, and **Update all boxes now**, which makes every box with an update install it right away.
+- **Boxes in this home**: every box's version, and **Update all boxes now**, which makes every box with an update install it right away.
 - **Upload a file:** install a `.bin` from your browser, for example `.pio/build/xiao-esp32c6/firmware.bin` after building in PlatformIO, or `firmware-<board>.bin` from a release.
 - **Safety net:** a new firmware has to run for 60 seconds before it's kept. If it crashes or restarts before then, the ESP32 goes back to the previous firmware by itself.
 
 **Publishing an update (maintainer):**
 1. Commit and push your changes.
 2. Tag a higher version: `git tag v1.0.1 && git push origin v1.0.1`. Or use GitHub → **Actions** → *Release firmware* → **Run workflow** and type the version.
-3. GitHub Actions builds every board (about 3 minutes) and attaches `firmware-esp32dev.bin`, `firmware-xiao-esp32c6.bin`, `firmware-esp32-s3.bin` and `firmware-esp32-c3.bin` to a new Release. Within about 5 minutes of that, every ESP32 in every house installs the file for its board. **You don't need to be on their Wi-Fi**; the boxes fetch it from GitHub themselves.
+3. GitHub Actions builds every board (about 3 minutes) and attaches `firmware-esp32dev.bin`, `firmware-xiao-esp32c6.bin`, `firmware-esp32-s3.bin` and `firmware-esp32-c3.bin` to a new Release. Within about 5 minutes of that, every ESP32 installs the file for its board. **You don't need to be on their Wi-Fi**; the boxes fetch it from GitHub themselves.
 
 Firmware flashed over USB from your own computer shows as version **`dev`**. It's never replaced automatically, but **Install now** still works. Versions must look like `v1.2.3`, and devices only move up, never down.
 
@@ -309,7 +313,7 @@ Firmware flashed over USB from your own computer shows as version **`dev`**. It'
 | Remote paired but presses do nothing | Look at the Remote page's Live box. If nothing shows, re-pair it. If presses show but the wrong bulb reacts, change the actions. |
 | Remote stops working after weeks unused | Pair it again (Remote page → Pair a remote). |
 | Forgot the IP address | Open the other box in the same home (its page links to this one), check your router's device list (named after the box, or `aidot`), try `http://<name>.local/`, or watch the serial monitor while it starts. |
-| Kim's and Chris's pages don't show each other | Both must be on the same Wi-Fi network (not a guest network) and running the same firmware version or newer than the one that added home groups. Some routers block devices from talking to each other ("AP/client isolation"); turn that off. |
+| A box is missing from the shared page | All boxes must be on the same Wi-Fi network (not a guest network) and running the same firmware version or newer than the one that added home groups. Some routers block devices from talking to each other ("AP/client isolation"); turn that off. |
 
 **Start over completely:** hold the board's **BOOT** button (XIAO: **B**) for 5 seconds while it's running, or press **Erase everything** in Settings. It wipes Wi-Fi, login, bulbs, knob and remote settings, then restarts in setup mode.
 
@@ -321,7 +325,7 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 
 | Request | Does |
 |---|---|
-| `GET /api/state` | `box` (this box's name), `peers` (other boxes in the home: `name`, `ip`, `host`, `board`, `version`) and `bulbs`: `id`, `name`, `online`, `on`, `bri` (1–100) |
+| `GET /api/state` | `box` (this box's name), `acct` (short fingerprint of its AiDot account, used to group boxes; not the email), `peers` (other boxes in the home: `name`, `ip`, `host`, `board`, `version`) and `bulbs`: `id`, `name`, `online`, `on`, `bri` (1–100) |
 | `GET/POST /api/set?i=0&on=1` | bulb 0 on (`on=0` = off) |
 | `GET/POST /api/set?i=0&bri=40` | bulb 0 to 40% (also turns it on) |
 | `GET/POST /api/set?i=all&on=0` | every bulb off |

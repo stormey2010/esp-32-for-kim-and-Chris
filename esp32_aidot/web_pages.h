@@ -46,7 +46,7 @@ static const char PAGE_MAIN[] PROGMEM = R"HTML(<!doctype html><html><head>
 <p class="hint" id="kn"></p>
 <footer><button id="rf" onclick="refresh()">Re-sync bulbs from AiDot</button><a class="btn" href="/knob">Knob</a><a class="btn" href="/remote" id="rm" hidden>Remote</a><a class="btn" href="/setup">Settings</a></footer>
 </main><script>
-// Shows this box's bulbs, plus any bulbs only the other boxes in the home have (same Wi-Fi).
+// Every box on the same Wi-Fi shares this page: one section per AiDot account.
 const $=s=>document.querySelector(s),list=$('#list');let groups=[],sig='',peers=[];const ps={},pend={},busy={};
 const api=(base,p)=>fetch(base+p,{method:'POST'}).then(r=>r.json()).catch(()=>({ok:false}));
 const getj=u=>fetch(u).then(r=>{if(!r.ok)throw 0;return r.json()});
@@ -55,12 +55,12 @@ async function poll(){let s;try{s=await getj('/api/state')}catch(e){show('Lost c
  show(s.status);$('#rm').hidden=!s.remote;peers=s.peers||[];
  const bx=$('#bx');bx.hidden=!peers.length;
  bx.innerHTML=peers.length?'<span class="btn here">'+esc(s.box)+'</span>'+peers.map(p=>`<a class="btn" href="http://${esc(p.ip)}/">${esc(p.name)}</a>`).join(''):'';
- const seen=new Set(),gs=[{base:'',title:'',bulbs:s.bulbs.map((b,i)=>(seen.add(b.id),{...b,i}))}];
- const kn=s.knob&&s.bulbs.length?[(peers.length?s.box+"'s knob: ":'Knob controls: ')+s.knob]:[];
- for(const p of peers){const t=ps[p.ip];if(!t)continue;
-  if(t.knob&&t.bulbs.length)kn.push(p.name+"'s knob: "+t.knob);
-  const extra=t.bulbs.map((b,i)=>({...b,i})).filter(b=>!seen.has(b.id)&&seen.add(b.id));
-  if(extra.length)gs.push({base:'http://'+p.ip,title:p.name+"'s lights",bulbs:extra})}
+ // One section per AiDot account, named after the boxes on it ("Kim & Chris", "Emily").
+ const boxes=[{name:s.box,base:'',st:s}].concat(peers.filter(p=>ps[p.ip]).map(p=>({name:p.name,base:'http://'+p.ip,st:ps[p.ip]})));
+ const acc=new Map();for(const b of boxes){const k=b.st.acct||'box:'+b.name;if(!acc.has(k))acc.set(k,[]);acc.get(k).push(b)}
+ const gs=[...acc.values()].map(bs=>({base:bs[0].base,title:bs.map(b=>b.name).join(' & '),bulbs:bs[0].st.bulbs.map((x,i)=>({...x,i}))})).filter((g,gi)=>!gi||g.bulbs.length);
+ if(gs.length<2)gs.forEach(g=>g.title='');
+ const kn=boxes.filter(b=>b.st.knob&&b.st.bulbs.length).map(b=>(boxes.length>1?b.name+"'s knob: ":'Knob controls: ')+b.st.knob);
  $('#kn').textContent=kn.join(' · ');render(gs)}
 async function pollPeers(){await Promise.all(peers.map(async p=>{try{ps[p.ip]=await getj('http://'+p.ip+'/api/state')}catch(e){delete ps[p.ip]}}))}
 function show(t){$('#msg').textContent=t||'';$('#msg').hidden=!t}

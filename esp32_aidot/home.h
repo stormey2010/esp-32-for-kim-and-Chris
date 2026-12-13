@@ -4,8 +4,8 @@
 //  - One box per home checks GitHub for updates (every 5 minutes): the one with the lowest ID that
 //    is online. When it finds a new release it tells the others right away, and they install it too.
 //    If that box goes offline, the next one takes over within about a minute.
-//  - The lights page shows every box in the home, and the bulbs of the other boxes too.
-// Boxes on a different Wi-Fi (e.g. Emily's) never see each other, so they stay separate.
+//  - Every box serves the same lights page: all boxes, grouped by AiDot account (e.g. Kim & Chris
+//    share one account, Emily has her own).
 #pragma once
 
 #include <Arduino.h>
