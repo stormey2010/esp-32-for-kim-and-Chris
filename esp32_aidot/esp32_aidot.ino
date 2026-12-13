@@ -1144,7 +1144,7 @@ static void failsafeLoop() {
   }
 
   // No bulbs yet (e.g. the AiDot cloud was down at setup): retry, backing off to once an hour.
-  if (g_bulbCount == 0 && g_cfg.email.length() && (int32_t)(now - g_cloudRetryAt) >= 0) {
+  if (g_bulbCount == 0 && g_cfg.email.length() && (!g_cloudRetryAt || (int32_t)(now - g_cloudRetryAt) >= 0)) {
     if (g_cloudRetryAt) {
       Serial.println("[cloud] retrying bulb download");
       syncFromCloud();

@@ -41,6 +41,7 @@ struct Bulb {
   bool hasIp = false;
   WiFiClient sock;
   bool loggingIn = false;
+  uint32_t loginDeadline = 0;  // a login reply must arrive by then
   bool online = false;
 
   bool on = false;
@@ -69,13 +70,14 @@ struct Bulb {
 };
 
 static Bulb g_bulbs[MAX_BULBS];
+static int g_bulbCount = 0;
+static uint32_t g_bulbListGen = 0;  // changes whenever the bulb list is (re)loaded
 
 // Does the state the bulb last reported match the command waiting to be confirmed?
 static bool bulbReportMatchesWant(const Bulb& b) {
   return b.repOn == (b.wantOn == 1) &&
          (b.wantDim < 0 || !b.wantOn || abs(b.repDim - b.wantDim) <= 1);
 }
-static int g_bulbCount = 0;
 static String g_userId;
 static uint32_t g_loginCounter = 0;
 
@@ -123,6 +125,8 @@ static void bulbInit(Bulb& b, const BulbConfig& cfg) {
   b.sock.stop();
   b = Bulb();
   b.cfg = cfg;
+  b.nextConnectMs = millis();  // (0 would read as "in the future" after 24.8 days of uptime)
+  g_bulbListGen++;
 
   // python-aidot copies the key string into a zeroed 16-byte buffer.
   size_t n = min<size_t>(cfg.aesKey.length(), 32);
@@ -282,7 +286,7 @@ static void bulbConnect(Bulb& b) {
   Serial.printf("[%s] connecting to %s\n", b.cfg.name.c_str(), b.ip.toString().c_str());
   b.sock.stop();
   b.rx.clear();
-  if (!b.sock.connect(b.ip, BULB_TCP_PORT, 2000)) {
+  if (!b.sock.connect(b.ip, BULB_TCP_PORT, 1000)) {  // bulbs are on the LAN: 1 s is plenty
     Serial.printf("[%s] connect failed\n", b.cfg.name.c_str());
     bulbDisconnect(b, "connect failed");
     return;
@@ -305,18 +309,9 @@ static void bulbConnect(Bulb& b) {
   String out;
   serializeJson(d, out);
   if (!bulbSendRaw(b, out, 1)) return;
-
-  const uint32_t start = millis();
-  while (b.loggingIn && millis() - start < 3000) {
-    bulbPump(b);
-    if (!b.loggingIn) break;
-    if (!b.sock.connected() && !b.sock.available()) {
-      bulbDisconnect(b, "closed during login");
-      return;
-    }
-    delay(10);
-  }
-  if (b.loggingIn) bulbDisconnect(b, "login timed out");
+  // The reply is picked up by bulbsLoop(), so the knob, remote and web pages keep running
+  // while the bulb answers.
+  b.loginDeadline = millis() + 3000;
 }
 
 // ---------------------------------------------------------------- public API
@@ -415,6 +410,11 @@ static void bulbsLoop() {
         }
       }
       if (b.online) bulbDeliveryLoop(b, now);
+    } else if (b.loggingIn) {
+      bulbPump(b);
+      if (!b.loggingIn) continue;  // answered (or rejected)
+      if (!b.sock.connected() && !b.sock.available()) bulbDisconnect(b, "closed during login");
+      else if ((int32_t)(now - b.loginDeadline) >= 0) bulbDisconnect(b, "login timed out");
     } else if (!triedConnect && b.hasIp && WiFi.isConnected() &&
                (int32_t)(now - b.nextConnectMs) >= 0) {
       triedConnect = true;

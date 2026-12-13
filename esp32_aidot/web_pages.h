@@ -49,7 +49,7 @@ static const char PAGE_MAIN[] PROGMEM = R"HTML(<!doctype html><html><head>
 // Every box on the same Wi-Fi shares this page: one section per AiDot account.
 const $=s=>document.querySelector(s),list=$('#list');let groups=[],sig='',peers=[];const ps={},pend={},busy={};
 const api=(base,p)=>fetch(base+p,{method:'POST'}).then(r=>r.json()).catch(()=>({ok:false}));
-const getj=u=>fetch(u).then(r=>{if(!r.ok)throw 0;return r.json()});
+const getj=u=>fetch(u,{signal:AbortSignal.timeout?AbortSignal.timeout(3000):undefined}).then(r=>{if(!r.ok)throw 0;return r.json()});
 const esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 async function poll(){let s;try{s=await getj('/api/state')}catch(e){show('Lost connection to the ESP32…');return}
  show(s.status);$('#rm').hidden=!s.remote;peers=s.peers||[];
@@ -77,7 +77,8 @@ function slide(gi,j,v){const k=gi+'_'+j;$('#c'+k+' .pct').textContent=v+'%';pend
 function flush(gi,j){const k=gi+'_'+j;if(pend[k]==null){busy[k]=0;return}const v=pend[k],g=groups[gi];pend[k]=null;busy[k]=1;api(g.base,`/api/set?i=${g.bulbs[j].i}&bri=${v}`);setTimeout(()=>flush(gi,j),250)}
 async function again(){await pollPeers();poll()}
 async function refresh(){const b=$('#rf');b.disabled=true;b.textContent='Syncing…';await api('','/api/refresh');b.disabled=false;b.textContent='Re-sync bulbs from AiDot';sig='';poll()}
-poll().then(again);setInterval(()=>pollPeers().then(poll),2000);
+async function loop(){if(!document.hidden)await again();setTimeout(loop,2000)}
+poll().then(loop);document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
 </script></body></html>)HTML";
 
 static String htmlEscape(const String& s) {

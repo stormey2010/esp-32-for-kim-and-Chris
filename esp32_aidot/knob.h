@@ -77,7 +77,13 @@ static volatile bool g_knobDblOn = false, g_knobHoldOn = true;
 static volatile int g_knobHoldMs = 600;
 static volatile int g_knobGuardMs = 250;
 
+// Which bulbs are picked, as a bit per bulb. Worked out again only when the settings or the bulb
+// list change, not on every turn (see knobIsSelected).
+static uint32_t g_knobSelMask = 0, g_knobSelGen = 0;
+static bool g_knobSelStale = true;
+
 static void knobApplyFlags() {
+  g_knobSelStale = true;
   g_knobDblOn = g_knob.dbl != "none";
   g_knobHoldOn = g_knob.hold != "none";
   g_knobHoldMs = g_knob.holdMs;
@@ -287,16 +293,24 @@ struct KnobRestore {
 static KnobRestore g_knobRestore[MAX_BULBS];
 static int g_knobRestoreCount = 0;
 
-static bool knobIsSelected(const Bulb& b) {
+static bool knobIsSelected(int i) {
   if (g_knob.allBulbs) return true;
-  return ("," + g_knob.targets + ",").indexOf("," + b.cfg.id + ",") >= 0;
+  if (g_knobSelStale || g_knobSelGen != g_bulbListGen) {
+    g_knobSelMask = 0;
+    const String picked = "," + g_knob.targets + ",";
+    for (int j = 0; j < g_bulbCount; j++)
+      if (picked.indexOf("," + g_bulbs[j].cfg.id + ",") >= 0) g_knobSelMask |= 1u << j;
+    g_knobSelGen = g_bulbListGen;
+    g_knobSelStale = false;
+  }
+  return g_knobSelMask >> i & 1;
 }
 
 // Bulbs the knob acts on right now (selection + "next bulb" focus).
 static int knobTargets(int* out) {
   int sel[MAX_BULBS], n = 0;
   for (int i = 0; i < g_bulbCount; i++)
-    if (knobIsSelected(g_bulbs[i])) sel[n++] = i;
+    if (knobIsSelected(i)) sel[n++] = i;
   if (g_knobFocus >= n) g_knobFocus = -1;
   if (g_knobFocus >= 0) {
     out[0] = sel[g_knobFocus];
@@ -348,7 +362,7 @@ static void knobRunAction(const String& action) {
     for (int i = 0; i < g_bulbCount; i++) bulbSet(g_bulbs[i], action == "allon" ? 1 : 0, -1);
   } else if (action == "next") {
     int sel = 0;
-    for (int i = 0; i < g_bulbCount; i++) sel += knobIsSelected(g_bulbs[i]);
+    for (int i = 0; i < g_bulbCount; i++) sel += knobIsSelected(i);
     g_knobFocus = (g_knobFocus + 1 < sel && sel > 1) ? g_knobFocus + 1 : -1;
     n = knobTargets(t);
     Serial.printf("[knob] now controlling: %s\n", knobTargetLabel().c_str());

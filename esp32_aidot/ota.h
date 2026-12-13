@@ -111,7 +111,7 @@ static bool otaCheck() {
     return false;
   }
   WiFiClientSecure tls;
-  tls.setInsecure();  // no CA store on the ESP32 (same as the AiDot cloud login)
+  tls.useBuiltinCACertBundle();  // check GitHub's certificate (same CA list as remote access)
   HTTPClient http;
   http.setTimeout(15000);
   if (!http.begin(tls, "https://api.github.com/repos/" FW_REPO "/releases/latest")) return false;
@@ -185,7 +185,7 @@ static void otaInstall(const String& url) {
 static void otaInstallFile(const String& url) {
   g_otaStatus = "downloading " + g_otaLatest + "…";
   WiFiClientSecure tls;
-  tls.setInsecure();
+  tls.useBuiltinCACertBundle();  // only firmware really served by GitHub gets installed
   HTTPClient http;
   http.setTimeout(20000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // GitHub redirects to its file CDN
@@ -299,7 +299,7 @@ static void otaLoop(bool online) {
   // when nobody has touched the knob or remote for a minute.
   if (g_otaAuto && String(FW_VERSION) != "dev" && otaUpdateAvailable() && g_otaMarkedGood &&
       g_otaLatest != g_otaBad &&
-      (int32_t)(now - g_otaRetryAt) >= 0) {
+      (!g_otaRetryAt || (int32_t)(now - g_otaRetryAt) >= 0)) {
     if (!last || now - last > OTA_IDLE_MS) {
       g_otaRetryAt = now + 3600000UL;  // only reached if the install fails
       otaInstall(g_otaLatestUrl);
