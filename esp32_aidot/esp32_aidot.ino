@@ -23,6 +23,7 @@
 #include "aidot_bulb.h"
 #include "ota.h"
 #include "aidot_cloud.h"
+#include "cloud.h"  // remote access from anywhere (optional)
 #include "countries.h"
 #include "home.h"  // boxes on the same Wi-Fi find each other
 #include "knob.h"
@@ -205,6 +206,28 @@ static void sendSetupPage() {
     h += F("</option>");
   }
   h += F("</select><button class=\"primary\" type=\"submit\">Save &amp; connect</button></form>");
+  if (!g_portal) {
+    h += F("<form method=\"post\" action=\"/cloud\" style=\"margin-top:12px\"><div class=\"card\">"
+           "<b>Remote access (from anywhere)</b><p class=\"hint\">Status: ");
+    h += htmlEscape(cloudStatusText());
+    h += F("</p><label>Broker address</label><input type=\"text\" name=\"host\" "
+           "placeholder=\"e.g. abc123.s1.eu.hivemq.cloud\" value=\"");
+    h += htmlEscape(g_cloudHost);
+    h += F("\"><label>Username</label><input type=\"text\" name=\"user\" autocomplete=\"off\" value=\"");
+    h += htmlEscape(g_cloudUser);
+    h += F("\"><label>Password</label><input type=\"password\" name=\"pass\" autocomplete=\"new-password\" "
+           "placeholder=\"");
+    h += g_cloudPass.length() ? F("(unchanged)") : F("");
+    h += F("\">");
+    if (homePeerCount()) {
+      h += F("<label style=\"color:inherit\"><input type=\"checkbox\" name=\"copy\" value=\"1\" checked> "
+             "Use the same on the other boxes too</label>");
+    }
+    h += F("<button type=\"submit\" style=\"width:100%;margin-top:12px\">Save remote access</button>"
+           "<p class=\"hint\">Lets the dashboard at <a href=\"" CLOUD_DASHBOARD_URL "\">" CLOUD_DASHBOARD_URL
+           "</a> control the lights from anywhere. Needs a free private MQTT broker (see the README). "
+           "Leave the address empty to turn it off.</p></div></form>");
+  }
   h += F("<footer>");
   if (!g_portal) h += F("<a class=\"btn\" href=\"/\">&larr; Back to lights</a>"
                         "<a class=\"btn\" href=\"/update\">Firmware update</a>");
@@ -280,6 +303,56 @@ static String accountTag() {
   return b;
 }
 
+// Send the remote-access settings to the other boxes in the home.
+static String formEncode(const String& v) {
+  static const char* hex = "0123456789ABCDEF";
+  String o;
+  for (uint8_t c : v) {
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+      o += (char)c;
+    } else {
+      o += '%';
+      o += hex[c >> 4];
+      o += hex[c & 15];
+    }
+  }
+  return o;
+}
+
+static int cloudCopyToPeers() {
+  int ok = 0;
+  const String body = "host=" + formEncode(g_cloudHost) + "&user=" + formEncode(g_cloudUser) +
+                      "&pass=" + formEncode(g_cloudPass) + "&setpass=1";
+  for (const Peer& p : g_peers) {
+    if (!homePeerAlive(p)) continue;
+    HTTPClient http;
+    http.setTimeout(4000);
+    if (!http.begin("http://" + p.ip.toString() + "/cloud")) continue;
+    http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+    const int code = http.POST(body);
+    if (code == 200 || code == 303) ok++;
+    http.end();
+    esp_task_wdt_reset();
+  }
+  return ok;
+}
+
+static void handleCloudSave() {
+  String host = g_server.arg("host"), user = g_server.arg("user");
+  host.trim();
+  user.trim();
+  const String pass = g_server.arg("pass");
+  // A blank password keeps the saved one, unless the server changed (or it's sent from another box).
+  if (pass.length() || g_server.hasArg("setpass") || host != g_cloudHost) g_cloudPass = pass;
+  g_cloudHost = host;
+  g_cloudUser = user;
+  cloudSaveSettings();
+  cloudStart();
+  if (g_server.hasArg("copy")) cloudCopyToPeers();
+  g_server.sendHeader("Location", "/setup?saved=1");
+  g_server.send(303, "text/plain", "");
+}
+
 // Let the other boxes' pages (Kim's page showing Chris's lights, and back) use this box's API.
 static void allowPeerPages() {
   const String o = g_server.header("Origin");
@@ -289,9 +362,8 @@ static void allowPeerPages() {
   }
 }
 
-static void handleState() {
-  allowPeerPages();
-  JsonDocument d;
+// This box's state: the lights page, the other boxes' pages and the remote dashboard all use it.
+static void buildState(JsonDocument& d) {
   d["status"] = g_status;
   d["box"] = homeDisplayName();
   d["acct"] = accountTag();
@@ -308,9 +380,40 @@ static void handleState() {
     o["on"] = b.on;
     o["bri"] = max(1, b.dim);
   }
+}
+
+static void handleState() {
+  allowPeerPages();
+  JsonDocument d;
+  buildState(d);
   String s;
   serializeJson(d, s);
   g_server.send(200, "application/json", s);
+}
+
+// Switch bulb `which` ("all" or its index). on/bri: -1 = leave. Returns bulbs reached, or -1 if
+// there is no such bulb.
+static int applySet(const String& which, int on, int bri) {
+  int done = 0, tried = 0;
+  for (int i = 0; i < g_bulbCount; i++) {
+    if (which != "all" && which != String(i)) continue;
+    tried++;
+    if (bulbSet(g_bulbs[i], on, bri)) done++;
+  }
+  return tried ? done : -1;
+}
+
+// A command from the remote dashboard (see cloud.h).
+static void handleCloudCommand(JsonDocument& d) {
+  if (String(d["cmd"] | "") == "update") {
+    Serial.println("[cloud] update requested");
+    g_otaInstallNow = true;
+    return;
+  }
+  const String which = d["i"].is<int>() ? String(d["i"].as<int>()) : String(d["i"] | "");
+  const int on = d["on"].isNull() ? -1 : (d["on"].as<int>() ? 1 : 0);
+  const int bri = d["bri"].isNull() ? -1 : constrain(d["bri"].as<int>(), 1, 100);
+  if (which.length() && (on >= 0 || bri >= 0)) applySet(which, on, bri);
 }
 
 // /api/set?i=<index|all>&on=<0|1>&bri=<1-100>
@@ -323,13 +426,8 @@ static void handleSet() {
     g_server.send(400, "application/json", "{\"ok\":false,\"error\":\"need on or bri\"}");
     return;
   }
-  int done = 0, tried = 0;
-  for (int i = 0; i < g_bulbCount; i++) {
-    if (which != "all" && which != String(i)) continue;
-    tried++;
-    if (bulbSet(g_bulbs[i], on, bri)) done++;
-  }
-  if (!tried) {
+  const int done = applySet(which, on, bri);
+  if (done < 0) {
     g_server.send(404, "application/json", "{\"ok\":false,\"error\":\"no such bulb\"}");
   } else if (!done) {
     g_server.send(409, "application/json", "{\"ok\":false,\"error\":\"offline\"}");
@@ -817,6 +915,9 @@ static void factoryReset() {
   g_prefs.begin("ota", false);
   g_prefs.clear();
   g_prefs.end();
+  g_prefs.begin("cloud", false);
+  g_prefs.clear();
+  g_prefs.end();
 #if HAS_ZIGBEE_REMOTE
   g_prefs.begin("remote", false);
   g_prefs.clear();
@@ -845,6 +946,7 @@ static void setupRoutes() {
   });
   g_server.on("/setup", HTTP_GET, sendSetupPage);
   g_server.on("/save", HTTP_POST, handleSave);
+  g_server.on("/cloud", HTTP_POST, handleCloudSave);
   g_server.on("/setup/lights", HTTP_POST, [] {
     readKnobBulbPicker();
     g_knobFocus = -1;
@@ -1083,6 +1185,8 @@ void setup() {
       Serial.printf("[setup] %d saved light(s)\n", g_bulbCount);
     }
     discoveryRestart();
+    cloudLoadSettings();
+    cloudStart();
 #if HAS_ZIGBEE_REMOTE
     remoteBegin();
 #endif
@@ -1121,6 +1225,7 @@ void loop() {
     discoveryLoop();
     knobLoop();
     if (WiFi.status() == WL_CONNECTED) homeLoop();
+    cloudLoop(buildState, handleCloudCommand);
 #if HAS_ZIGBEE_REMOTE
     remoteLoop();
 #endif

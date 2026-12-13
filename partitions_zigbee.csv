@@ -1,9 +1,10 @@
+# XIAO ESP32-C6 (4 MB flash): two equal app slots for over-the-air updates, plus Zigbee storage.
+# A partition table can't be changed over the air, so don't change this after boards are in use.
 # Name,     Type, SubType, Offset,   Size,     Flags
 nvs,        data, nvs,     0x9000,   0x5000,
 otadata,    data, ota,     0xe000,   0x2000,
-app0,       app,  ota_0,   0x10000,  0x1E0000,
-app1,       app,  ota_1,   0x1F0000, 0x1E0000,
-spiffs,     data, spiffs,  0x3D0000, 0x1A000,
-zb_storage, data, fat,     0x3EA000, 0x4000,
-zb_fct,     data, fat,     0x3EE000, 0x1000,
-coredump,   data, coredump,0x3F0000, 0x10000,
+app0,       app,  ota_0,   0x10000,  0x1F0000,
+app1,       app,  ota_1,   0x200000, 0x1F0000,
+zb_storage, data, fat,     0x3F0000, 0x4000,
+zb_fct,     data, fat,     0x3F4000, 0x1000,
+coredump,   data, coredump,0x3F5000, 0xB000,

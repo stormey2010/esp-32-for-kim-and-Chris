@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex">
+<title>Lights</title>
+<!--
+  Remote dashboard for the ESP32 AiDot light boxes. Served by GitHub Pages from /docs.
+  It connects straight from your browser to your own MQTT broker (see the README, "Remote access").
+  The broker login you type is kept only in this browser (localStorage), never sent anywhere else.
+-->
+<style>
+:root{--bg:#f4f4f1;--card:#fff;--ink:#1d1d1b;--mute:#76766f;--line:#e2e2dc;--accent:#f2a93b;--accent-ink:#3b2a0c;--bad:#c2412d;--ok:#2f8a4c}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1f1f1d;--ink:#ecebe6;--mute:#9a9992;--line:#2f2f2c;--accent:#f2b24f;--accent-ink:#2a1d06;--bad:#ef7a66;--ok:#6cc58a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:520px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:22px;margin:4px 0 4px}
+h2.grp{font-size:15px;color:var(--mute);margin:18px 0 8px}
+.sub{color:var(--mute);font-size:14px;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:12px}
+.name{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--line);flex:none}
+.lit .dot{background:var(--accent);box-shadow:0 0 10px var(--accent)}
+.off{opacity:.55}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:9px 14px;cursor:pointer}
+button:disabled{cursor:default;opacity:.6}
+.tgl{min-width:84px;font-weight:600}
+.lit .tgl{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+input[type=range]{flex:1;accent-color:var(--accent);height:28px;margin:10px 0 0}
+.pct{width:44px;text-align:right;color:var(--mute);margin-top:10px;font-variant-numeric:tabular-nums}
+.bar{display:flex;gap:8px;margin-bottom:14px}.bar button{flex:1}
+.boxes{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:14px;display:flex;align-items:center;gap:6px;background:var(--card)}
+.chip i{width:8px;height:8px;border-radius:50%;background:var(--bad)}.chip.on i{background:var(--ok)}
+.msg{background:var(--card);border:1px solid var(--bad);color:var(--bad);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.empty,.hint{color:var(--mute)}.hint{font-size:13px;margin:6px 0 0}
+label{display:block;font-size:14px;color:var(--mute);margin:14px 0 4px}
+input[type=text],input[type=password]{width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;width:100%;margin-top:18px;padding:12px}
+footer{display:flex;gap:8px;flex-wrap:wrap;margin-top:22px}
+</style>
+</head>
+<body><main>
+<h1>Lights</h1>
+<p class="sub" id="conn">Not connected</p>
+
+<form id="login" class="card" hidden>
+  <b>Connect to your lights</b>
+  <p class="hint">Use the same broker address, username and password you entered in a box's
+  Settings → Remote access. They're saved only in this browser.</p>
+  <label for="host">Broker address</label>
+  <input type="text" id="host" placeholder="abc123.s1.eu.hivemq.cloud" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+  <label for="user">Username</label>
+  <input type="text" id="user" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+  <label for="pass">Password</label>
+  <input type="password" id="pass" autocomplete="current-password" required>
+  <label style="color:inherit"><input type="checkbox" id="remember" checked> Remember on this device</label>
+  <button class="primary" type="submit">Connect</button>
+</form>
+
+<div id="app" hidden>
+  <div id="msg" class="msg" hidden></div>
+  <div class="boxes" id="boxes"></div>
+  <div class="bar"><button onclick="allLights(1)">All on</button><button onclick="allLights(0)">All off</button></div>
+  <div id="list"><p class="empty">Waiting for the boxes…</p></div>
+  <p class="hint" id="kn"></p>
+  <footer><button onclick="updateAll()">Update all boxes</button><button onclick="signOut()">Sign out</button></footer>
+</div>
+</main>
+<script src="vendor/mqtt.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const KEY='aidot-remote';
+let client=null,groups=[],sig='';
+const boxes={};           // id -> {state, online}
+const pend={},busy={};
+
+function saved(){try{return JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){return null}}
+function brokerUrl(h){h=h.trim();if(h.includes('://'))return h;return 'wss://'+h+(/:\d+$/.test(h)?'':':8884')+'/mqtt'}
+function setConn(t,bad){const c=$('#conn');c.textContent=t;c.style.color=bad?'var(--bad)':''}
+
+function connect(cfg){
+  if(client){client.end(true);client=null}
+  $('#login').hidden=true;$('#app').hidden=false;setConn('Connecting…');
+  client=mqtt.connect(brokerUrl(cfg.host),{username:cfg.user,password:cfg.pass,
+    clientId:'web-'+Math.random().toString(16).slice(2,10),reconnectPeriod:4000,connectTimeout:10000,clean:true});
+  client.on('connect',()=>{setConn('Connected');client.subscribe(['aidot/+/state','aidot/+/online'])});
+  client.on('reconnect',()=>setConn('Reconnecting…'));
+  client.on('offline',()=>setConn('Offline: check your internet connection',true));
+  client.on('error',e=>{
+    const auth=/not authorized|bad user|username|password/i.test(e&&e.message||'');
+    setConn(auth?'Wrong username or password':'Connection problem: '+(e&&e.message||'unknown'),true);
+    if(auth){client.end(true);client=null;showLogin(cfg)}
+  });
+  client.on('message',(topic,payload)=>{
+    const m=topic.split('/');if(m.length!==3||m[0]!=='aidot')return;
+    const b=boxes[m[1]]||(boxes[m[1]]={state:null,online:false});
+    const text=payload.toString();
+    if(m[2]==='online')b.online=text==='1';
+    else if(m[2]==='state'){try{b.state=JSON.parse(text)}catch(e){return}}
+    render();
+  });
+}
+
+function showLogin(cfg){
+  $('#app').hidden=true;$('#login').hidden=false;
+  if(cfg){$('#host').value=cfg.host||'';$('#user').value=cfg.user||''}
+}
+$('#login').addEventListener('submit',ev=>{
+  ev.preventDefault();
+  const cfg={host:$('#host').value.trim(),user:$('#user').value.trim(),pass:$('#pass').value};
+  if($('#remember').checked)localStorage.setItem(KEY,JSON.stringify(cfg));else localStorage.removeItem(KEY);
+  connect(cfg);
+});
+function signOut(){localStorage.removeItem(KEY);if(client)client.end(true);client=null;
+  for(const k in boxes)delete boxes[k];sig='';$('#pass').value='';setConn('Not connected');showLogin(null)}
+
+function send(id,obj){if(client&&client.connected)client.publish('aidot/'+id+'/set',JSON.stringify(obj))}
+
+// One section per AiDot account (Kim & Chris share one, Emily has her own), like the home page.
+function render(){
+  const list=Object.entries(boxes).filter(([,b])=>b.state).map(([id,b])=>({id,...b}))
+    .sort((a,b)=>(a.state.box||'').localeCompare(b.state.box||''));
+  $('#boxes').innerHTML='';
+  for(const b of list){const c=document.createElement('span');c.className='chip'+(b.online?' on':'');
+    c.innerHTML='<i></i>';c.append(b.state.box||b.id);c.title=b.online?'online':'offline';$('#boxes').append(c)}
+  const acc=new Map();
+  for(const b of list){const k=b.state.acct||'box:'+b.id;if(!acc.has(k))acc.set(k,[]);acc.get(k).push(b)}
+  const gs=[...acc.values()].map(bs=>{
+    const src=bs.find(b=>b.online)||bs[0];   // control through a box that's online
+    return{id:src.id,online:src.online,title:bs.map(b=>b.state.box).join(' & '),
+      bulbs:(src.state.bulbs||[]).map((x,i)=>({...x,i}))}}).filter(g=>g.bulbs.length);
+  if(gs.length<2)gs.forEach(g=>g.title='');
+  $('#kn').textContent=list.filter(b=>b.state.knob&&(b.state.bulbs||[]).length)
+    .map(b=>b.state.box+"'s knob: "+b.state.knob).join(' · ');
+  const off=list.filter(b=>!b.online).map(b=>b.state.box);
+  const msg=$('#msg');msg.hidden=!off.length;
+  msg.textContent=off.length?off.join(', ')+(off.length>1?' are':' is')+' offline (unplugged, or no internet at home). Showing the last known state.':'';
+  groups=gs;
+  if(!gs.length){$('#list').innerHTML='<p class="empty">'+(list.length?'No lights yet.':'Waiting for the boxes…')+'</p>';sig='';return}
+  const n=gs.map(g=>g.id+':'+g.bulbs.map(b=>b.id).join()).join('|');
+  if(n!==sig){sig=n;build(gs)}
+  gs.forEach((g,gi)=>g.bulbs.forEach((b,j)=>update(g,b,gi+'_'+j)));
+}
+function build(gs){
+  const L=$('#list');L.innerHTML='';
+  gs.forEach((g,gi)=>{
+    if(g.title){const h=document.createElement('h2');h.className='grp';h.textContent=g.title;L.append(h)}
+    g.bulbs.forEach((b,j)=>{const k=gi+'_'+j;const c=document.createElement('div');c.className='card';c.id='c'+k;
+      c.innerHTML='<div class="row"><span class="dot"></span><span class="name"></span><button class="tgl"></button></div>'+
+        '<div class="row"><input type="range" min="1" max="100"><span class="pct"></span></div>';
+      c.querySelector('.tgl').onclick=()=>toggle(gi,j);
+      c.querySelector('input').oninput=e=>slide(gi,j,e.target.value);
+      L.append(c)})});
+}
+function update(g,b,k){const c=$('#c'+k);if(!c)return;const live=g.online&&b.online;
+  c.querySelector('.name').textContent=b.name;c.classList.toggle('off',!live);c.classList.toggle('lit',live&&b.on);
+  const t=c.querySelector('.tgl');t.textContent=!g.online?'—':b.online?(b.on?'On':'Off'):'Offline';t.disabled=!live;
+  const r=c.querySelector('input');r.disabled=!live;if(!busy[k]){r.value=b.bri;c.querySelector('.pct').textContent=b.bri+'%'}}
+function toggle(gi,j){const g=groups[gi],b=g.bulbs[j],on=b.on?0:1;b.on=!!on;update(g,b,gi+'_'+j);send(g.id,{i:b.i,on})}
+function allLights(on){groups.filter(g=>g.online).forEach(g=>send(g.id,{i:'all',on}))}
+function slide(gi,j,v){const k=gi+'_'+j;$('#c'+k+' .pct').textContent=v+'%';pend[k]=v;if(!busy[k])flush(gi,j)}
+function flush(gi,j){const k=gi+'_'+j;if(pend[k]==null){busy[k]=0;return}const g=groups[gi],v=+pend[k];pend[k]=null;busy[k]=1;
+  send(g.id,{i:g.bulbs[j].i,bri:v});setTimeout(()=>flush(gi,j),300)}
+function updateAll(){const on=Object.entries(boxes).filter(([,b])=>b.online);
+  if(!on.length){alert('No box is online.');return}
+  if(!confirm('Install the newest firmware release on every online box now? Each restarts (about 30 s).'))return;
+  on.forEach(([id])=>send(id,{cmd:'update'}))}
+
+const cfg=saved();if(cfg)connect(cfg);else showLogin(null);
+</script>
+</body>
+</html>

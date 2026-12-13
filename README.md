@@ -31,8 +31,33 @@ Open any of these in a browser on the home Wi-Fi. **Every box shows the same das
 
 - The `.local` names come from each box's **Box name** in Settings (`Kim` is automatic; type `Chris` and `Emily` on theirs). A box with no name is at `http://aidot.local`.
 - `.local` works on iPhones, iPads, Macs and Windows PCs. **On Android**, or if a `.local` address won't load, use the IP address instead, for example `http://192.168.1.57`. To find it, open any box that does load and tap the other box's button at the top of the dashboard (those buttons use IP addresses), or look in your router's device list (the boxes are listed as `kim`, `chris`, `emily`). Give each box a fixed IP in the router ("DHCP reservation") so bookmarks never break.
-- The dashboard only works on the home Wi-Fi. From outside the house you can't open it, but you can still update the boxes (next section).
+- These `.local` / IP addresses only work on the home Wi-Fi. **From anywhere else, use the remote dashboard: https://stormey2010.github.io/esp-32-for-kim-and-Chris/** (needs the one-time setup below).
 - Very first setup (or after **Erase everything**): the box makes its own open Wi-Fi called `ESP32`; join it and go to **http://192.168.4.1**. See [section 5](#5-first-time-setup).
+
+### Remote access from anywhere (one-time setup, about 10 minutes)
+
+The boxes can't be opened directly from outside the house (the router blocks that, which keeps them safe). Instead, each box keeps a private, encrypted connection open to a free **MQTT broker** (a small message relay in the cloud), and the remote dashboard talks to the boxes through it. Nothing on the router needs changing, and it's free.
+
+**1. Make a free broker (HiveMQ Cloud):**
+1. Go to **https://console.hivemq.cloud** and sign up (free; no card needed for the "Serverless" plan).
+2. Create a cluster: pick **Serverless (Free)**. Wait until it says *Running*.
+3. Open the cluster → **Access Management** (or *Credentials*) → **Add credentials**: make up a username (e.g. `lights`) and a long password, with permission **Publish and Subscribe**. Save. Write the password down; you'll type it twice.
+4. On the cluster's **Overview** page, copy the **URL / hostname**. It looks like `abc123def456.s1.eu.hivemq.cloud`.
+
+**2. Tell the boxes** (once, at home): open any box's Settings, e.g. http://kim.local/setup → **Remote access (from anywhere)**:
+- **Broker address:** the hostname from step 4 (just the name, no `https://`).
+- **Username / Password:** from step 3.
+- Keep **Use the same on the other boxes too** ticked, so Chris's and Emily's boxes get it as well. Press **Save remote access**.
+- After a few seconds, reload Settings: **Status** should say **Connected ✓** (on each box). *Wrong username or password* or *Can't reach the server* means a typo in step 2.
+
+**3. Open the dashboard on your phone:** **https://stormey2010.github.io/esp-32-for-kim-and-Chris/** → type the same broker address, username and password → **Connect**. It remembers them on that phone. Tip: use your browser's **Add to Home Screen** to get an app-like icon.
+
+The remote dashboard looks like the home one: every box (green dot = online), the **Kim & Chris** and **Emily** lights, on/off, brightness, All on / All off, plus **Update all boxes** (installs the newest release now). If a box is unplugged or the house's internet is down, it shows as offline with its last known state.
+
+Notes:
+- The dashboard page itself is public (it's just a login form, with no lights or passwords in it). Without your broker password nobody can see or control anything. Use a long password, and don't share the dashboard login with anyone you wouldn't give the house Wi-Fi to.
+- The broker login is stored only on the boxes and in your phone's browser, never in this repo. To change it, repeat step 2 (and **Sign out** / sign in on the dashboard). To turn remote access off, empty the **Broker address** and save.
+- Any MQTT broker with TLS on port 8883 and secure WebSockets on port 8884 (`/mqtt`) works the same way. For a different setup, put a full address like `mqtts://host:8883` in the box and `wss://host:443/mqtt` on the dashboard.
 
 ### Who controls what
 
@@ -287,6 +312,7 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 
 ### Settings (`/setup`)
 - **Lights this box controls** (same as on the Knob page) with its own **Save lights** button.
+- **Remote access (from anywhere):** broker address, username, password, status, and *Use the same on the other boxes too*. See [Remote access](#remote-access-from-anywhere-one-time-setup-about-10-minutes).
 - **Box name** (sets its `.local` address and how the shared page shows it), and the Wi-Fi or **AiDot login**. Boxes signed in to the same AiDot account are grouped together on the shared page.
 - **Firmware update** (see below).
 - **Erase everything:** wipes all settings (Wi-Fi, login, bulbs, knob, remotes) and goes back to the `ESP32` setup network.
@@ -409,6 +435,8 @@ Every 20 s each box broadcasts a one-line JSON "hello" to UDP port **46667** on 
 | `esp32_aidot/aidot_bulb.h` | LAN discovery, the TCP connection to each bulb, delivery check and resend |
 | `esp32_aidot/knob.h` | Rotary encoder: interrupt decoder with noise filters, button click/double/hold, speed-based steps |
 | `esp32_aidot/ota.h` | Firmware updates: GitHub Releases check, install, 60-second rollback guard |
+| `esp32_aidot/cloud.h` | Remote access: MQTT connection to your broker (Espressif's esp-mqtt, TLS verified with the built-in CA bundle), state publishing, commands from the dashboard |
+| `docs/index.html` | The remote dashboard, served by GitHub Pages (uses the bundled [MQTT.js](https://github.com/mqttjs/MQTT.js), MIT licence, in `docs/vendor/`) |
 | `esp32_aidot/home.h` | Home group: boxes on the same Wi-Fi find each other, share update news, box names and `.local` addresses |
 | `esp32_aidot/zigbee_remote.h` | (C6 only) Zigbee coordinator, Tuya remote setup, button-press decoding |
 | `esp32_aidot/remote.h` | (C6 only) Remote button → action/bulb settings, paired-remote list |
@@ -421,10 +449,23 @@ Every 20 s each box broadcasts a one-line JSON "hello" to UDP port **46667** on 
 | `tools/knob_test/` | Stand-alone knob wiring test |
 | `tools/test_crypto.py` | Checks the crypto code against python-aidot (`pip install ziglang cryptography`, then `python tools/test_crypto.py`) |
 
+### Remote access protocol (MQTT)
+
+Each box connects to `mqtts://<broker>:8883` as client `aidot-<box id>` (box id = Wi-Fi MAC address, 12 hex digits) and uses these topics:
+
+| Topic | Direction | Content |
+|---|---|---|
+| `aidot/<box id>/state` | box → dashboard, retained | The same JSON as `GET /api/state` (box name, account fingerprint, knob, bulbs…). Sent on every change, at least once a minute. |
+| `aidot/<box id>/online` | box → dashboard, retained | `1` when connected; the broker sets `0` (last will) when the box drops off |
+| `aidot/<box id>/set` | dashboard → box | `{"i":"all","on":1}`, `{"i":0,"bri":40}` (same meaning as `/api/set`), or `{"cmd":"update"}` to install the newest release now |
+
+The MQTT client runs in its own task at the same priority as the main loop, so a reconnect never freezes the knob. Settings are stored in the `cloud` namespace.
+
 ### Privacy and security notes
 
 - The repo contains **no personal settings**. Your Wi-Fi and AiDot login are typed into the ESP32's setup page and stored only in its flash, so that "Re-sync" works. The only fixed values in the code are AiDot's public app ID and public key, which are the same ones Home Assistant uses.
 - The web pages have no login, so anyone on your Wi-Fi can switch the lights or upload firmware. That's the same trust level as the AiDot app on your network.
+- Remote access goes only through your own broker login. The box checks the broker's TLS certificate, and the dashboard connects over secure WebSockets. Anyone with that login can switch the lights and trigger an update (of the real release from this repo, nothing else).
 - HTTPS to the AiDot cloud and to GitHub (for updates) doesn't check certificates, because there's no certificate store on the ESP32. Someone able to intercept your internet connection could in theory push their own firmware. Turn off automatic updates if that worries you.
 
 ### Limitations
@@ -455,7 +496,7 @@ pio run -e xiao-esp32c6    # Kim's box (XIAO C6)        -> .pio/build/xiao-esp32
 pio run                    # default env (esp32dev)
 ```
 
-A build is good when it ends with `[SUCCESS]`. Check `Flash:` in the output: the app partition is 1.9 MB, so stay under ~95%.
+A build is good when it ends with `[SUCCESS]`. Check `Flash:` in the output: the app partition is 1.9 MB (C6: 1.94 MB), so stay under ~95%.
 
 Local builds report version `dev`. To embed a version, set `PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"v1.2.3\"'`.
 
@@ -523,8 +564,9 @@ gh release view v1.0.2                                 # should list 4 firmware-
 2. Don't commit secrets. Wi-Fi and AiDot logins are only ever entered on the device's setup page, never in code or `platformio.ini`.
 3. Keep `esp32dev` behaving the same for Emily. The Zigbee/remote code sits behind `#if HAS_ZIGBEE_REMOTE`, which is only on for the C6 build.
 4. Don't change the `nvs` partition or the settings key names (`aidot`, `knob`, `remote`, `ota`, `zb` namespaces), or boards in the field lose their settings on update.
-5. Don't change the home-group message format (UDP 46667) in a way older boxes can't read: during an update, boxes on old and new versions talk to each other.
-6. Bump the version tag to release.
+5. Never change `partitions_zigbee.csv` (or the `min_spiffs.csv` choice) once boards are in use: the partition table isn't updated over the air, so a new layout would need every box re-flashed by USB.
+6. Don't change the home-group or MQTT message formats (UDP 46667) in a way older boxes can't read: during an update, boxes on old and new versions talk to each other.
+7. Bump the version tag to release.
 
 ## Credits
 
