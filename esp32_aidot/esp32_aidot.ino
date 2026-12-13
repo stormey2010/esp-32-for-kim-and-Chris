@@ -211,7 +211,7 @@ static void sendSetupPage() {
            "<b>Remote access (from anywhere)</b><p class=\"hint\">Status: ");
     h += htmlEscape(cloudStatusText());
     h += F("</p><label>Broker address</label><input type=\"text\" name=\"host\" "
-           "placeholder=\"e.g. abc123.s1.eu.hivemq.cloud\" value=\"");
+           "placeholder=\"abc123.s1.eu.hivemq.cloud or wss://mqtt.example.com/mqtt\" value=\"");
     h += htmlEscape(g_cloudHost);
     h += F("\"><label>Username</label><input type=\"text\" name=\"user\" autocomplete=\"off\" value=\"");
     h += htmlEscape(g_cloudUser);
@@ -691,6 +691,8 @@ static void setupUpdateRoutes() {
     d["status"] = g_otaStatus;
     d["uptime_s"] = millis() / 1000;
     d["free_heap"] = ESP.getFreeHeap();
+    d["min_free_heap"] = ESP.getMinFreeHeap();  // lowest since boot
+    d["cloud"] = cloudStatusText();
     d["checks_for_home"] = homeIsChecker();
     homePeersJson(d["peers"].to<JsonArray>());
     String out;
@@ -1187,6 +1189,8 @@ void setup() {
     discoveryRestart();
     cloudLoadSettings();
     cloudStart();
+    g_otaBeforeInstall = cloudStop;
+    g_otaAfterFailedInstall = cloudStart;
 #if HAS_ZIGBEE_REMOTE
     remoteBegin();
 #endif

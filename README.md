@@ -57,7 +57,46 @@ The remote dashboard looks like the home one: every box (green dot = online), th
 Notes:
 - The dashboard page itself is public (it's just a login form, with no lights or passwords in it). Without your broker password nobody can see or control anything. Use a long password, and don't share the dashboard login with anyone you wouldn't give the house Wi-Fi to.
 - The broker login is stored only on the boxes and in your phone's browser, never in this repo. To change it, repeat step 2 (and **Sign out** / sign in on the dashboard). To turn remote access off, empty the **Broker address** and save.
-- Any MQTT broker with TLS on port 8883 and secure WebSockets on port 8884 (`/mqtt`) works the same way. For a different setup, put a full address like `mqtts://host:8883` in the box and `wss://host:443/mqtt` on the dashboard.
+- Any MQTT broker with TLS works the same way, including your own (next section). In a box, a bare hostname means `mqtts://<host>:8883`; a full address such as `wss://mqtt.example.com/mqtt` is used as-is. The dashboard turns a bare hostname into `wss://<host>:8884/mqtt` and also accepts a full `wss://` address.
+- **Sign-in link for phones:** `https://stormey2010.github.io/esp-32-for-kim-and-Chris/#c=<base64 of {"host":"…","user":"…","pass":"…"}>` saves the login and connects in one tap. The part after `#` stays on the phone (browsers never send it to the web server) and is removed from the address bar straight away. Don't post such a link anywhere public.
+
+### Running your own broker instead of HiveMQ
+
+Any always-on computer with Docker can host it. This is the setup used for Kim, Chris and Emily (Mosquitto behind a Cloudflare tunnel, so no router ports are opened):
+
+`mosquitto.conf`
+```
+persistence true
+persistence_location /mosquitto/data/
+listener 9001
+protocol websockets
+allow_anonymous false
+password_file /mosquitto/config/passwd
+acl_file /mosquitto/config/acl
+max_connections 40
+max_packet_size 4096
+max_keepalive 120
+```
+
+`acl`: two logins with only what each needs. The boxes' login can't send commands, and the phone's login can't fake a box.
+```
+user box
+topic write aidot/+/state
+topic write aidot/+/online
+topic read aidot/+/set
+
+user phone
+topic read aidot/+/state
+topic read aidot/+/online
+topic write aidot/+/set
+```
+
+- Make the passwords with `mosquitto_passwd -b passwd box '<long random password>'` (and the same for `phone`).
+- Run `eclipse-mosquitto:2` with the config folder mounted read-only and a data folder for retained messages. Lock the container down (`read_only`, `cap_drop: [ALL]`, `no-new-privileges`, a small `mem_limit`).
+- Point an HTTPS tunnel or reverse proxy at port 9001 (Cloudflare Tunnel, Caddy…).
+- On the boxes, the broker address is `wss://<your hostname>/mqtt` with the **box** login. On the dashboard, use the same address with the **phone** login.
+
+**What it costs the ESP32:** nothing while the broker address is empty. When it's set: one TLS connection (about 35–45 KB of RAM; both chips have plenty), a keep-alive ping every 60 s, and a small message only when a light changes (plus one every 5 minutes). Commands arrive instantly over that open connection, so nothing is polled. The connection runs in its own task at the same priority as the knob loop, and it's closed during a firmware install to free memory. `GET /api/ota` reports `free_heap`, `min_free_heap` (lowest since boot) and the remote-access status.
 
 ### Who controls what
 

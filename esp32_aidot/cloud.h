@@ -24,7 +24,11 @@
 #ifndef CLOUD_DASHBOARD_URL
 #define CLOUD_DASHBOARD_URL "https://stormey2010.github.io/esp-32-for-kim-and-Chris/"
 #endif
-static const uint32_t CLOUD_STATE_EVERY_MS = 60000;  // republish even if nothing changed
+// Light on the ESP32: one TLS connection (~35-45 KB of RAM, only while remote access is set up),
+// a keep-alive ping every 60 s, and a state message only when something changes (plus a refresh
+// every 5 minutes). Commands arrive instantly over the open connection; nothing is polled.
+static const uint32_t CLOUD_STATE_EVERY_MS = 5UL * 60 * 1000;  // republish even if nothing changed
+static const uint32_t CLOUD_CHECK_EVERY_MS = 1000;            // look for changes this often
 
 struct CloudMsg {
   char data[192];
@@ -126,10 +130,11 @@ static void cloudStart() {
   if (!g_cloudQ) g_cloudQ = xQueueCreate(6, sizeof(CloudMsg));
   g_cloudSetTopic = cloudTopic("set");
 
-  // "abc.s1.eu.hivemq.cloud" -> mqtts://abc.s1.eu.hivemq.cloud:8883 (a full URI is used as-is)
+  // "abc.s1.eu.hivemq.cloud" -> mqtts://abc.s1.eu.hivemq.cloud:8883. A full address such as
+  // wss://mqtt.example.com/mqtt (MQTT over secure WebSockets, e.g. behind a Cloudflare tunnel) or
+  // mqtts://host:8883 is used as-is.
   String uri = g_cloudHost;
-  if (uri.indexOf("://") < 0) uri = "mqtts://" + uri;
-  if (uri.indexOf(':', uri.indexOf("://") + 3) < 0) uri += ":8883";
+  if (uri.indexOf("://") < 0) uri = "mqtts://" + uri + (uri.indexOf(':') < 0 ? ":8883" : "");
   const String will = cloudTopic("online");
   const String clientId = "aidot-" + g_boxId;
 
@@ -177,7 +182,7 @@ static void cloudLoop(void (*buildState)(JsonDocument&), void (*handle)(JsonDocu
     g_cloudCheckMs = 0;  // report the result soon
   }
   const uint32_t now = millis();
-  if (!g_cloudConnected || (g_cloudCheckMs && now - g_cloudCheckMs < 700)) return;
+  if (!g_cloudConnected || (g_cloudCheckMs && now - g_cloudCheckMs < CLOUD_CHECK_EVERY_MS)) return;
   g_cloudCheckMs = now | 1;
   JsonDocument d;
   buildState(d);

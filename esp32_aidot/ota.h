@@ -62,6 +62,9 @@ static bool g_otaInstallNow = false;  // set by the web page, run from loop()
 static bool g_otaMarkedGood = false;
 static uint32_t g_otaRetryAt = 0;  // after a failed automatic install, wait before trying again
 static uint32_t (*g_otaLastUseMs)() = nullptr;  // when the knob/remote was last used
+static void (*g_otaBeforeInstall)() = nullptr;   // free memory first (stops remote access)
+static void (*g_otaAfterFailedInstall)() = nullptr;  // ...and bring it back if the install fails
+static const uint32_t OTA_MIN_HEAP_BLOCK = 40000;  // a TLS connection needs about this much
 
 // Keep a freshly installed firmware "on probation" until otaLoop() marks it good.
 extern "C" bool verifyRollbackLater() {
@@ -99,6 +102,10 @@ static bool otaUpdateAvailable() {
 // Ask GitHub for the latest release. Returns true if the check worked.
 static bool otaCheck() {
   if (WiFi.status() != WL_CONNECTED) return false;
+  if (ESP.getMaxAllocHeap() < OTA_MIN_HEAP_BLOCK) {  // try again later rather than run out of memory
+    g_otaStatus = "check skipped: memory busy, will retry";
+    return false;
+  }
   WiFiClientSecure tls;
   tls.setInsecure();  // no CA store on the ESP32 (same as the AiDot cloud login)
   HTTPClient http;
@@ -161,8 +168,15 @@ static void otaPeerKnowsRelease(const String& tag) {
 }
 
 // Download and flash a firmware file. Restarts on success; returns only on failure.
+static void otaInstallFile(const String& url);
 static void otaInstall(const String& url) {
   Serial.printf("[ota] installing %s\n", url.c_str());
+  if (g_otaBeforeInstall) g_otaBeforeInstall();
+  otaInstallFile(url);
+  if (g_otaAfterFailedInstall) g_otaAfterFailedInstall();  // only reached if it failed
+}
+
+static void otaInstallFile(const String& url) {
   g_otaStatus = "downloading " + g_otaLatest + "…";
   WiFiClientSecure tls;
   tls.setInsecure();
