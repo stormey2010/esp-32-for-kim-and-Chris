@@ -6,17 +6,20 @@ A small box with a **knob** (and, on the C6 version, a **wireless 3-button remot
 
 | Version | Board | PlatformIO env | What it does |
 |---|---|---|---|
-| **Classic** | ESP32 dev board (ESP32-WROOM) | `esp32dev` | Web page + rotary knob. This is the firmware for **Emily's** box. It replaces [esp32-for-emily](https://github.com/stormey2010/esp32-for-emily): same features, plus updates over Wi-Fi. |
-| **Zigbee remote** | [Seeed XIAO ESP32C6](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) | `xiao-esp32c6` | Everything above, **plus** the [MOES 3-button Zigbee scene remote](https://moeshouse.com/products/moes-zigbee-wireless-scene-switch-3-gang-9-actions-magnetic-remote) (Tuya TS0043). The C6 talks Zigbee to the remote directly, so no hub is needed. |
+| **Classic** | ESP32 dev board (ESP32-WROOM) | `esp32dev` | Web page + rotary knob. This is the firmware for **Emily's** and **Chris's** boxes. It replaces [esp32-for-emily](https://github.com/stormey2010/esp32-for-emily): same features, plus updates over Wi-Fi. |
+| **Zigbee remote** | [Seeed XIAO ESP32C6](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) | `xiao-esp32c6` | **Kim's** box. Everything above, **plus** the [MOES 3-button Zigbee scene remote](https://moeshouse.com/products/moes-zigbee-wireless-scene-switch-3-gang-9-actions-magnetic-remote) (Tuya TS0043). The C6 talks Zigbee to the remote directly, so no hub is needed. |
 
 **Which box runs what**
 
-| Box | Board | Firmware (PlatformIO env) | Release file |
-|---|---|---|---|
-| Emily | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` |
-| Kim & Chris | Seeed XIAO ESP32C6 + MOES remote | `xiao-esp32c6` | `firmware-xiao-esp32c6.bin` |
+| Box | Home | Board | Firmware (PlatformIO env) | Release file | Box name (Settings) | Address |
+|---|---|---|---|---|---|---|
+| Kim | Kim & Chris | Seeed XIAO ESP32C6 + MOES remote | `xiao-esp32c6` | `firmware-xiao-esp32c6.bin` | `Kim` (automatic) | `http://kim.local` |
+| Chris | Kim & Chris | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | type `Chris` | `http://chris.local` |
+| Emily | Emily (separate) | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | leave empty, or type `Emily` | `http://aidot.local` (or `emily.local`) |
 
-Every box checks this repo's GitHub Releases once a day and installs the file for its own board, so one release updates every house.
+**Boxes on the same Wi-Fi link up by themselves** (no setup): Kim's and Chris's pages each show both boxes at the top and every bulb from both, and they update together. Emily's box is on a different Wi-Fi, so it never sees them and stays on its own.
+
+**Updates:** in each home, one box checks this repo's GitHub Releases **every 5 minutes**. When it finds a new release it tells the other box in the home straight away, and each installs the file for its own board. So you can publish a release from anywhere (phone, laptop, an agent) and every box in every house has it within about 5–10 minutes. See [section 9](#9-firmware-updates).
 
 > **Moving Emily's box over from esp32-for-emily:** flash `esp32dev` over USB **once** (section 4 or 12). Her Wi-Fi, AiDot login, bulbs and knob settings are kept, because the settings format and flash layout are the same. From then on it updates itself.
 
@@ -178,8 +181,9 @@ On the [Releases page](../../releases), download `firmware-<your board>.bin`. A 
    - your **country** (the same one as in the AiDot app)
 4. Press **Save & connect**. After a few seconds the page shows the ESP32's new address, for example `http://192.168.1.57`. **Write it down or bookmark it.**
 5. Switch your phone or PC back to your normal Wi-Fi and open that address. You should see your bulbs.
+6. Open **Settings** and fill in **Box name**: `Chris` on Chris's box (Kim's C6 is named `Kim` already). The name sets the address (`http://chris.local`) and is what the other box's page shows. Two boxes in the same house must not both be left unnamed, or they'd both answer to `aidot.local`.
 
-> **Tip:** in your router's settings, give the ESP32 a fixed IP (a "DHCP reservation") so the address never changes. `http://aidot.local/` also works on most iPhones, Macs and Windows PCs.
+> **Tip:** in your router's settings, give the ESP32 a fixed IP (a "DHCP reservation") so the address never changes. `http://<name>.local/` (`kim.local`, `chris.local`; `aidot.local` for an unnamed box) also works on most iPhones, Macs and Windows PCs.
 
 ## 6. Pair the remote (C6 version)
 
@@ -221,6 +225,7 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 
 ### Lights (`/`)
 - On/off and brightness for each bulb, All on / All off.
+- **Kim & Chris:** a row of buttons at the top shows both boxes (the highlighted one is the box you're on; tap the other to open its page). Bulbs that only the other box knows about appear underneath as "Chris's lights" / "Kim's lights" and work the same. If both boxes use the same AiDot account, you just see one list. The line under the list says what each box's knob controls.
 - **Re-sync bulbs from AiDot**: press this after adding, removing or renaming bulbs in the AiDot app.
 
 ### Knob (`/knob`)
@@ -240,7 +245,7 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 - **Back to default buttons**, and **Forget all remotes** (starts a new Zigbee network, so every remote has to pair again).
 
 ### Settings (`/setup`)
-- Change the Wi-Fi or AiDot login.
+- **Box name** (sets its `.local` address and how other boxes show it), and the Wi-Fi or AiDot login.
 - **Firmware update** (see below).
 - **Erase everything:** wipes all settings (Wi-Fi, login, bulbs, knob, remotes) and goes back to the `ESP32` setup network.
 
@@ -260,14 +265,15 @@ After the first USB flash you never need the cable again.
 
 **On the ESP32** (Settings → **Firmware update**, or `/update`):
 - Shows the running version and the newest one on GitHub. **Check for updates** and **Install now** work immediately.
-- **Install updates automatically** (on by default): checks GitHub once a day. It installs only once the knob and remote have been unused for 5 minutes, then restarts (about 30 s; the lights stay as they are).
+- **Install updates automatically** (on by default): one box per home checks GitHub every 5 minutes (the others check every 6 hours as a backup) and tells the others the moment there's a new release. Each box installs once its knob and remote have been unused for 1 minute, then restarts (about 30 s; the lights stay as they are). It doesn't even check while someone is turning the knob, so it never stutters.
+- **Boxes in this home** (Kim & Chris): every box's version, and **Update all boxes now**, which makes every box with an update install it right away.
 - **Upload a file:** install a `.bin` from your browser, for example `.pio/build/xiao-esp32c6/firmware.bin` after building in PlatformIO, or `firmware-<board>.bin` from a release.
 - **Safety net:** a new firmware has to run for 60 seconds before it's kept. If it crashes or restarts before then, the ESP32 goes back to the previous firmware by itself.
 
 **Publishing an update (maintainer):**
 1. Commit and push your changes.
 2. Tag a higher version: `git tag v1.0.1 && git push origin v1.0.1`. Or use GitHub → **Actions** → *Release firmware* → **Run workflow** and type the version.
-3. GitHub Actions builds every board and attaches `firmware-esp32dev.bin`, `firmware-xiao-esp32c6.bin`, `firmware-esp32-s3.bin` and `firmware-esp32-c3.bin` to a new Release. Within a day every ESP32 installs the file for its board.
+3. GitHub Actions builds every board (about 3 minutes) and attaches `firmware-esp32dev.bin`, `firmware-xiao-esp32c6.bin`, `firmware-esp32-s3.bin` and `firmware-esp32-c3.bin` to a new Release. Within about 5 minutes of that, every ESP32 in every house installs the file for its board. **You don't need to be on their Wi-Fi**; the boxes fetch it from GitHub themselves.
 
 Firmware flashed over USB from your own computer shows as version **`dev`**. It's never replaced automatically, but **Install now** still works. Versions must look like `v1.2.3`, and devices only move up, never down.
 
@@ -302,7 +308,8 @@ Firmware flashed over USB from your own computer shows as version **`dev`**. It'
 | Remote won't pair | Press **Pair a remote** first, then hold a remote button for ~10 s until the light blinks fast. Move it closer. If the battery is low, replace it. |
 | Remote paired but presses do nothing | Look at the Remote page's Live box. If nothing shows, re-pair it. If presses show but the wrong bulb reacts, change the actions. |
 | Remote stops working after weeks unused | Pair it again (Remote page → Pair a remote). |
-| Forgot the IP address | Check your router's device list (it's called `aidot`), try `http://aidot.local/`, or watch the serial monitor while it starts. |
+| Forgot the IP address | Open the other box in the same home (its page links to this one), check your router's device list (named after the box, or `aidot`), try `http://<name>.local/`, or watch the serial monitor while it starts. |
+| Kim's and Chris's pages don't show each other | Both must be on the same Wi-Fi network (not a guest network) and running the same firmware version or newer than the one that added home groups. Some routers block devices from talking to each other ("AP/client isolation"); turn that off. |
 
 **Start over completely:** hold the board's **BOOT** button (XIAO: **B**) for 5 seconds while it's running, or press **Erase everything** in Settings. It wipes Wi-Fi, login, bulbs, knob and remote settings, then restarts in setup mode.
 
@@ -314,19 +321,26 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 
 | Request | Does |
 |---|---|
-| `GET /api/state` | JSON list of bulbs: `name`, `online`, `on`, `bri` (1–100) |
+| `GET /api/state` | `box` (this box's name), `peers` (other boxes in the home: `name`, `ip`, `host`, `board`, `version`) and `bulbs`: `id`, `name`, `online`, `on`, `bri` (1–100) |
 | `GET/POST /api/set?i=0&on=1` | bulb 0 on (`on=0` = off) |
 | `GET/POST /api/set?i=0&bri=40` | bulb 0 to 40% (also turns it on) |
 | `GET/POST /api/set?i=all&on=0` | every bulb off |
 | `POST /api/refresh` | re-download the bulb list from the AiDot cloud |
 | `GET /api/knob` | what the knob controls, its last input, and the count of ignored noise steps |
 | `GET /api/remote` | (C6) Zigbee status, paired remotes, last button press |
-| `GET /api/ota` | firmware `version`, `board`, `latest` on GitHub, `update_available`, `auto`, `status`, `uptime_s`, `free_heap` |
+| `GET /api/ota` | `box`, firmware `version`, `board`, `latest` on GitHub, `update_available`, `auto`, `status`, `uptime_s`, `free_heap`, `checks_for_home` (true on the box that polls GitHub), `peers` |
 | `POST /update/check` | ask GitHub for the latest release now |
 | `POST /update/install` | download and install the latest release now (restarts) |
+| `POST /update/all` | this box and every other box in the home install the latest release now |
 | `POST /update/upload` | install a firmware `.bin` (multipart form field `fw`; restarts) |
 
 `i` is the bulb's position in the list, starting at 0.
+
+The other boxes in the home may call `/api/state` and `/api/set` from their own pages (CORS is allowed only for their addresses).
+
+### Home group (boxes finding each other)
+
+Every 20 s each box broadcasts a one-line JSON "hello" to UDP port **46667** on its Wi-Fi: `{"app":"aidot-knob","t":"hi","id":"<MAC>","name":"Kim","host":"kim","env":"xiao-esp32c6","ver":"v1.0.3","latest":"v1.0.3"}`. A box that hasn't said hello for 75 s is dropped. The online box with the lowest `id` polls GitHub every 5 minutes. When any box hears a `latest` newer than it knows, it checks GitHub itself (at most once a minute) and installs its own board's file. `"t":"go"` (sent by **Update all**) makes every box install now. A forged packet can only make a box check GitHub or install the newest real release from this repo.
 
 ### Bulb protocol (ported from Home Assistant's `aidot` integration / python-aidot 0.3.59)
 
@@ -352,7 +366,8 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 | `esp32_aidot/esp32_aidot.ino` | Wi-Fi, setup portal, settings storage, web pages and API, fail-safes |
 | `esp32_aidot/aidot_bulb.h` | LAN discovery, the TCP connection to each bulb, delivery check and resend |
 | `esp32_aidot/knob.h` | Rotary encoder: interrupt decoder with noise filters, button click/double/hold, speed-based steps |
-| `esp32_aidot/ota.h` | Firmware updates: daily GitHub Releases check, install, 60-second rollback guard |
+| `esp32_aidot/ota.h` | Firmware updates: GitHub Releases check, install, 60-second rollback guard |
+| `esp32_aidot/home.h` | Home group: boxes on the same Wi-Fi find each other, share update news, box names and `.local` addresses |
 | `esp32_aidot/zigbee_remote.h` | (C6 only) Zigbee coordinator, Tuya remote setup, button-press decoding |
 | `esp32_aidot/remote.h` | (C6 only) Remote button → action/bulb settings, paired-remote list |
 | `esp32_aidot/aidot_cloud.h` | AiDot cloud login and bulb list |
@@ -393,8 +408,8 @@ The `xiao-esp32c6` env uses the [pioarduino](https://github.com/pioarduino/platf
 Run these from the repo root:
 
 ```bash
-pio run -e esp32dev        # Emily / classic ESP32  -> .pio/build/esp32dev/firmware.bin
-pio run -e xiao-esp32c6    # Kim & Chris / XIAO C6  -> .pio/build/xiao-esp32c6/firmware.bin
+pio run -e esp32dev        # Emily's and Chris's boxes -> .pio/build/esp32dev/firmware.bin
+pio run -e xiao-esp32c6    # Kim's box (XIAO C6)        -> .pio/build/xiao-esp32c6/firmware.bin
 pio run                    # default env (esp32dev)
 ```
 
@@ -418,7 +433,7 @@ pio device monitor -b 115200 -p /dev/ttyUSB0        # serial log (Ctrl+C to quit
 
 ### Update over Wi-Fi (no cable)
 
-The board has to be reachable on its LAN, at `http://<ip>` or `http://aidot.local`.
+The board has to be reachable on its LAN, at `http://<ip>` or `http://<name>.local` (`kim.local`, `chris.local`, `aidot.local`). **From outside the house, publish a release instead** (next section): the boxes pull it from GitHub within ~5 minutes.
 
 ```bash
 IP=192.168.1.57
@@ -433,16 +448,18 @@ curl -fsS -F "fw=@.pio/build/esp32dev/firmware.bin" http://$IP/update/upload -o 
 # or make it pull the latest GitHub release right now
 curl -fsS -X POST http://$IP/update/check   -o /dev/null
 curl -fsS -X POST http://$IP/update/install -o /dev/null
+# ...or every box in that home at once
+curl -fsS -X POST http://$IP/update/all     -o /dev/null
 
 # wait for it to come back, then confirm the version
 sleep 30; curl -s http://$IP/api/ota
 ```
 
-- **Upload the right file for the board:** `esp32dev` to Emily's ESP32, `xiao-esp32c6` to the XIAO. A file for the wrong chip is refused (`/update/upload` returns HTTP 500) and nothing changes.
+- **Upload the right file for the board:** `esp32dev` to Emily's and Chris's ESP32s, `xiao-esp32c6` to Kim's XIAO. A file for the wrong chip is refused (`/update/upload` returns HTTP 500) and nothing changes.
 - **A new firmware is on probation for 60 s.** If it crashes or reboots in that time, the board rolls back to the previous firmware by itself. So after an update, check `/api/ota` and make sure `uptime_s` gets past 60 on the new `version`.
 - The upload works in setup / safe mode too, as long as you can reach the board. In setup mode, join its `ESP32` Wi-Fi and use IP `192.168.4.1`.
 
-### Publish a release (updates every box within a day)
+### Publish a release (updates every box, anywhere, within ~5 minutes)
 
 ```bash
 git tag v1.0.2 && git push origin v1.0.2               # triggers .github/workflows/release.yml
@@ -454,7 +471,8 @@ gh release view v1.0.2                                 # should list 4 firmware-
 ```
 
 - Tags must look like `vX.Y.Z` and be higher than the last release. Boards never move to a lower version.
-- Boards install it at their next daily check, once the knob and remote have been idle for 5 minutes. To make one board install it now, `POST /update/install`.
+- Works from anywhere: you don't need to be on any box's Wi-Fi. The build takes ~3 minutes; then each home's checking box sees it within 5 minutes and tells the others, and each installs once its knob/remote has been idle for a minute. To skip the idle wait while on a home's Wi-Fi, `POST /update/all` to any box there.
+- To confirm from outside the house you can't query the boxes; check again next time you're on their Wi-Fi with `curl -s http://kim.local/api/ota` (its `peers` list shows the other box's version too).
 - Boards flashed with a local `dev` build don't auto-update; use `/update/install` or `/update/upload`.
 
 ### Before you push code: checklist
@@ -463,7 +481,8 @@ gh release view v1.0.2                                 # should list 4 firmware-
 2. Don't commit secrets. Wi-Fi and AiDot logins are only ever entered on the device's setup page, never in code or `platformio.ini`.
 3. Keep `esp32dev` behaving the same for Emily. The Zigbee/remote code sits behind `#if HAS_ZIGBEE_REMOTE`, which is only on for the C6 build.
 4. Don't change the `nvs` partition or the settings key names (`aidot`, `knob`, `remote`, `ota`, `zb` namespaces), or boards in the field lose their settings on update.
-5. Bump the version tag to release.
+5. Don't change the home-group message format (UDP 46667) in a way older boxes can't read: during an update, boxes on old and new versions talk to each other.
+6. Bump the version tag to release.
 
 ## Credits
 

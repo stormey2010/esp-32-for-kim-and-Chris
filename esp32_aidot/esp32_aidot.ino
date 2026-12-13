@@ -21,14 +21,14 @@
 #include <esp_task_wdt.h>
 
 #include "aidot_bulb.h"
+#include "ota.h"
 #include "aidot_cloud.h"
 #include "countries.h"
+#include "home.h"  // boxes on the same Wi-Fi find each other
 #include "knob.h"
-#include "ota.h"
 #include "remote.h"  // Zigbee scene remote (ESP32-C6 build only)
 #include "web_pages.h"
 
-static const char* HOSTNAME = "aidot";
 static const char* AP_SSID = "ESP32";  // open network, no password, only while setting up
 
 struct Settings {
@@ -70,6 +70,7 @@ static void loadSettings() {
   g_cfg.email = g_prefs.getString("email", "");
   g_cfg.password = g_prefs.getString("apass", "");
   g_cfg.country = g_prefs.getString("cc", "US");
+  homeInit(g_prefs.getString("name", homeDefaultName()));
   g_userId = g_prefs.getString("uid", "");
   String bulbs = g_prefs.getString("bulbs", "");
   g_prefs.end();
@@ -99,6 +100,7 @@ static void saveSettings() {
   g_prefs.putString("email", g_cfg.email);
   g_prefs.putString("apass", g_cfg.password);
   g_prefs.putString("cc", g_cfg.country);
+  g_prefs.putString("name", g_boxName);
   g_prefs.end();
 }
 
@@ -163,6 +165,12 @@ static void sendSetupPage() {
   String h = pageHead("AiDot Setup");
   h.reserve(9000);
   h += F("<h1>Setup</h1><form method=\"post\" action=\"/save\">");
+  h += F("<label>Box name</label><input type=\"text\" name=\"name\" maxlength=\"20\" "
+         "placeholder=\"e.g. Chris\" value=\"");
+  h += htmlEscape(g_boxName);
+  h += F("\"><p class=\"hint\">Its address becomes http://");
+  h += g_hostname;
+  h += F(".local (from the name). Boxes on the same Wi-Fi show up together.</p>");
   h += F("<label>Wi-Fi network</label><input type=\"text\" name=\"ssid\" list=\"nets\" required value=\"");
   h += htmlEscape(g_cfg.wifiSsid);
   h += F("\"><datalist id=\"nets\">");
@@ -201,7 +209,7 @@ static void sendJoinPage() {
          "<script>async function p(){try{const j=await (await fetch('/api/join')).json();"
          "const s=document.getElementById('s');"
          "if(j.state==2){s.innerHTML='<b>Connected!</b><br>Rejoin your normal Wi-Fi, then open<br>"
-         "<a href=\"http://'+j.ip+'\">http://'+j.ip+'</a><br>or <a href=\"http://aidot.local\">http://aidot.local</a>"
+         "<a href=\"http://'+j.ip+'\">http://'+j.ip+'</a><br>or <a href=\"http://'+j.host+'.local\">http://'+j.host+'.local</a>"
          "<br><br>Bookmark it. The ESP32 restarts in a few seconds.';return}"
          "if(j.state==3){s.innerHTML='<b class=danger>Could not join that Wi-Fi.</b> Check the name/password "
          "(2.4 GHz only). <a href=\"/\">Try again</a>';return}}catch(e){}setTimeout(p,1000)}p()</script>");
@@ -215,6 +223,10 @@ static void handleSave() {
   const String email = g_server.arg("email");
   const String apass = g_server.arg("apass");
   const String cc = g_server.arg("cc");
+  String name = g_server.arg("name");
+  name.trim();
+  g_boxName = name.substring(0, 20);
+  g_hostname = homeHostFromName(g_boxName);
 
   // A blank password field means "keep the saved one" unless the account changed.
   if (wpass.length() || ssid != g_cfg.wifiSsid) g_cfg.wifiPass = wpass;
@@ -244,15 +256,28 @@ static void handleSave() {
   }
 }
 
+// Let the other boxes' pages (Kim's page showing Chris's lights, and back) use this box's API.
+static void allowPeerPages() {
+  const String o = g_server.header("Origin");
+  if (o.length() && homeOriginAllowed(o)) {
+    g_server.sendHeader("Access-Control-Allow-Origin", o);
+    g_server.sendHeader("Vary", "Origin");
+  }
+}
+
 static void handleState() {
+  allowPeerPages();
   JsonDocument d;
   d["status"] = g_status;
+  d["box"] = homeDisplayName();
+  homePeersJson(d["peers"].to<JsonArray>());
   d["knob"] = knobTargetLabel();
   d["remote"] = (bool)HAS_ZIGBEE_REMOTE;
   JsonArray a = d["bulbs"].to<JsonArray>();
   for (int i = 0; i < g_bulbCount; i++) {
     const Bulb& b = g_bulbs[i];
     JsonObject o = a.add<JsonObject>();
+    o["id"] = b.cfg.id;
     o["name"] = b.cfg.name;
     o["online"] = b.online;
     o["on"] = b.on;
@@ -265,6 +290,7 @@ static void handleState() {
 
 // /api/set?i=<index|all>&on=<0|1>&bri=<1-100>
 static void handleSet() {
+  allowPeerPages();
   const String which = g_server.arg("i");
   const int on = g_server.hasArg("on") ? (g_server.arg("on").toInt() ? 1 : 0) : -1;
   const int bri = g_server.hasArg("bri") ? constrain(g_server.arg("bri").toInt(), 1, 100) : -1;
@@ -464,12 +490,32 @@ static void sendUpdatePage() {
     h += htmlEscape(g_otaLatest);
     h += F(" now</button></form>");
   }
-  h += F("</div><div class=\"card\"><form method=\"post\" action=\"/update/auto\">"
+  h += F("</div>");
+  if (homePeerCount()) {
+    h += F("<div class=\"card\"><b>Boxes in this home</b><p>");
+    h += htmlEscape(homeDisplayName());
+    h += F(" (this one): ");
+    h += FW_VERSION;
+    for (const Peer& p : g_peers) {
+      if (!homePeerAlive(p)) continue;
+      h += F("<br><a href=\"http://");
+      h += p.ip.toString();
+      h += F("/update\">");
+      h += htmlEscape(p.name);
+      h += F("</a>: ");
+      h += htmlEscape(p.ver);
+    }
+    h += F("</p><form method=\"post\" action=\"/update/all\"><button type=\"submit\" style=\"width:100%\">"
+           "Update all boxes now</button></form><p class=\"hint\">Every box that has an update installs "
+           "it right away, even if someone is using it.</p></div>");
+  }
+  h += F("<div class=\"card\"><form method=\"post\" action=\"/update/auto\">"
          "<label style=\"color:inherit\"><input type=\"checkbox\" name=\"auto\" value=\"1\" "
          "onchange=\"this.form.submit()\"");
   if (g_otaAuto) h += F(" checked");
-  h += F("> Install updates automatically</label></form><p class=\"hint\">Checks GitHub once a day. "
-         "Installs when the knob and remote haven't been used for 5 minutes, then restarts (about 30 s; "
+  h += F("> Install updates automatically</label></form><p class=\"hint\">One box per home checks GitHub "
+         "every 5 minutes and tells the others. Installs when the knob and remote haven't been used for "
+         "a minute, then restarts (about 30 s; "
          "the lights stay as they are). If a new version fails to start, it goes back to the old one "
          "by itself.</p></div><div class=\"card\"><b>Upload a file</b><form method=\"post\" "
          "action=\"/update/upload\" enctype=\"multipart/form-data\" onsubmit=\"this.querySelector("
@@ -498,6 +544,7 @@ static void setupUpdateRoutes() {
   g_server.on("/update", HTTP_GET, sendUpdatePage);
   g_server.on("/api/ota", HTTP_GET, [] {
     JsonDocument d;
+    d["box"] = homeDisplayName();
     d["version"] = FW_VERSION;
     d["board"] = FW_ENV;
     d["latest"] = g_otaLatest;
@@ -506,12 +553,14 @@ static void setupUpdateRoutes() {
     d["status"] = g_otaStatus;
     d["uptime_s"] = millis() / 1000;
     d["free_heap"] = ESP.getFreeHeap();
+    d["checks_for_home"] = homeIsChecker();
+    homePeersJson(d["peers"].to<JsonArray>());
     String out;
     serializeJson(d, out);
     g_server.send(200, "application/json", out);
   });
   g_server.on("/update/check", HTTP_POST, [] {
-    otaCheck();
+    otaRunCheck();
     g_server.sendHeader("Location", "/update");
     g_server.send(303, "text/plain", "");
   });
@@ -519,6 +568,11 @@ static void setupUpdateRoutes() {
     g_otaInstallNow = true;
     sendRestartingPage("Installing…", "Downloading and installing the update. The ESP32 restarts by "
                                       "itself; this page reloads in a minute.");
+  });
+  g_server.on("/update/all", HTTP_POST, [] {
+    homeUpdateAll();
+    sendRestartingPage("Updating all boxes…", "Every box in this home that has an update is installing it "
+                                              "now and will restart. This page reloads in a minute.");
   });
   g_server.on("/update/auto", HTTP_POST, [] {
     g_otaAuto = g_server.hasArg("auto");
@@ -571,7 +625,7 @@ static uint32_t lastUserInputMs() {
 // ------------------------------------------------------------------ remote settings page
 
 #if HAS_ZIGBEE_REMOTE
-static void addRemoteTargetSelect(String& h, const String& name, const String& current) {
+void addRemoteTargetSelect(String& h, const String& name, const String& current) {
   h += F("<select name=\"");
   h += name;
   h += F("\"><option value=\"all\"");
@@ -599,7 +653,7 @@ static void addRemoteTargetSelect(String& h, const String& name, const String& c
   h += F("</select>");
 }
 
-static void sendRemotePage() {
+void sendRemotePage() {
   String h = pageHead("Remote Settings");
   h.reserve(12000);
   h += F("<h1>Remote</h1>");
@@ -656,12 +710,12 @@ static void sendRemotePage() {
   g_server.send(200, "text/html", h);
 }
 
-static void redirectToRemote(const char* query) {
+void redirectToRemote(const char* query) {
   g_server.sendHeader("Location", String("/remote") + query);
   g_server.send(303, "text/plain", "");
 }
 
-static void handleRemoteSave() {
+void handleRemoteSave() {
   for (int b = 0; b < REMOTE_BUTTONS; b++)
     for (int k = 0; k < REMOTE_PRESSES; k++) {
       const String id = String(b) + String(k);
@@ -672,7 +726,7 @@ static void handleRemoteSave() {
   redirectToRemote("?saved=1");
 }
 
-static void handleRemoteState() {
+void handleRemoteState() {
   JsonDocument d;
   const int left = zigbeePairingSecondsLeft();
   if (!g_zbUp) d["status"] = "Zigbee starting…";
@@ -708,7 +762,7 @@ static void handleRefresh() {
 
 static void handleJoin() {
   String s = "{\"state\":" + String(g_joinState) + ",\"ip\":\"" +
-             (g_joinState == 2 ? WiFi.localIP().toString() : String("")) + "\"}";
+             (g_joinState == 2 ? WiFi.localIP().toString() : String("")) + "\",\"host\":\"" + g_hostname + "\"}";
   g_server.send(200, "application/json", s);
 }
 
@@ -797,7 +851,7 @@ static void setupRoutes() {
 // ------------------------------------------------------------------ Wi-Fi
 
 static bool connectWifi() {
-  WiFi.setHostname(HOSTNAME);
+  WiFi.setHostname(g_hostname.c_str());
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);  // much snappier TCP to the bulbs
   WiFi.begin(g_cfg.wifiSsid.c_str(), g_cfg.wifiPass.c_str());
@@ -973,9 +1027,9 @@ void setup() {
     startPortal(true);
   } else {
     Serial.printf("[wifi] connected, IP %s  ->  http://%s  or  http://%s.local\n",
-                  WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str(), HOSTNAME);
+                  WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str(), g_hostname.c_str());
     configTime(0, 0, "pool.ntp.org", "time.google.com");
-    if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
+    if (MDNS.begin(g_hostname.c_str())) MDNS.addService("http", "tcp", 80);
     if (g_bulbCount == 0 || !g_userId.length()) {
       syncFromCloud();
     } else {
@@ -988,6 +1042,8 @@ void setup() {
   }
 
   setupRoutes();
+  const char* wanted[] = {"Origin"};
+  g_server.collectHeaders(wanted, 1);
   g_server.begin();
   startWatchdog();
 }
@@ -1017,6 +1073,7 @@ void loop() {
     bulbsLoop();
     discoveryLoop();
     knobLoop();
+    if (WiFi.status() == WL_CONNECTED) homeLoop();
 #if HAS_ZIGBEE_REMOTE
     remoteLoop();
 #endif

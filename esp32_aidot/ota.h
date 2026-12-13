@@ -1,7 +1,8 @@
 // Firmware updates (OTA).
-//  - Automatic: once a day the ESP32 asks GitHub for the latest Release of this repo. If it is
-//    newer than the running firmware and has a .bin for this board, it installs it once the knob
-//    and remote have been idle for 5 minutes, then restarts.
+//  - Automatic: every 5 minutes one box per home asks GitHub for the latest Release of this repo
+//    (see home.h; the other boxes in the home are told by it, and check themselves every 6 hours
+//    as a backup). If it is newer than the running firmware and has a .bin for this board, it is
+//    installed once the knob and remote have been idle for a minute, then the box restarts.
 //  - Manual: the Update page can check/install now, or take a .bin uploaded from the browser.
 //  - Safety: a new firmware has to run for 60 s before it is marked good. If it crashes or
 //    restarts before that, the bootloader goes back to the previous firmware by itself.
@@ -40,16 +41,23 @@
 #endif
 #endif
 
-static const uint32_t OTA_CHECK_EVERY_MS = 24UL * 3600 * 1000;
-static const uint32_t OTA_FIRST_CHECK_MS = 2UL * 60 * 1000;  // after boot
-static const uint32_t OTA_IDLE_MS = 5UL * 60 * 1000;         // knob/remote unused this long
+static const uint32_t OTA_CHECK_EVERY_MS = 5UL * 60 * 1000;        // the box that checks for the home
+static const uint32_t OTA_BACKUP_CHECK_MS = 6UL * 3600 * 1000;     // the other boxes
+static const uint32_t OTA_RETRY_MS = 15UL * 60 * 1000;             // after a failed check
+static const uint32_t OTA_FIRST_CHECK_MS = 60UL * 1000;            // after boot
+static const uint32_t OTA_IDLE_MS = 60UL * 1000;                   // knob/remote unused this long
+static const uint32_t OTA_BUSY_MS = 30UL * 1000;                   // don't even check while in use
 static const uint32_t OTA_MARK_GOOD_MS = 60000;
 
 static bool g_otaAuto = true;
 static String g_otaLatest;      // newest release tag seen on GitHub
 static String g_otaLatestUrl;   // its .bin for this board ("" = none)
 static String g_otaStatus = "not checked yet";
-static uint32_t g_otaNextCheckMs = OTA_FIRST_CHECK_MS;
+static uint32_t g_otaCheckAt = OTA_FIRST_CHECK_MS;  // a check asked for (0 = none)
+static uint32_t g_otaLastCheckMs = 0;              // 0 = never
+static bool g_otaLastCheckOk = false;
+static bool (*g_otaIsChecker)() = nullptr;  // home.h: is this the box that checks for the home?
+static void (*g_otaAnnounce)() = nullptr;   // home.h: tell the other boxes what we found
 static bool g_otaInstallNow = false;  // set by the web page, run from loop()
 static bool g_otaMarkedGood = false;
 static uint32_t g_otaRetryAt = 0;  // after a failed automatic install, wait before trying again
@@ -132,6 +140,26 @@ static bool otaCheck() {
   return true;
 }
 
+// Check now, and tell the other boxes if there's a release they may not know about yet.
+static bool otaRunCheck() {
+  const String before = g_otaLatest;
+  g_otaLastCheckOk = otaCheck();
+  g_otaLastCheckMs = millis() | 1;
+  g_otaCheckAt = 0;
+  if (g_otaLastCheckOk && g_otaLatest != before && g_otaAnnounce) g_otaAnnounce();
+  return g_otaLastCheckOk;
+}
+
+// Another box in the home says `tag` is out. If that's news to us, check GitHub soon
+// (each board needs its own file from the release).
+static void otaPeerKnowsRelease(const String& tag) {
+  if (!tag.length() || !otaIsNewer(tag, g_otaLatest.length() ? g_otaLatest : String(FW_VERSION))) return;
+  const uint32_t now = millis();
+  uint32_t at = now;  // at most one check a minute, however many hellos arrive
+  if (g_otaLastCheckMs && now - g_otaLastCheckMs < 60000) at = g_otaLastCheckMs + 60000;
+  if (!g_otaCheckAt || (int32_t)(g_otaCheckAt - at) > 0) g_otaCheckAt = at | 1;
+}
+
 // Download and flash a firmware file. Restarts on success; returns only on failure.
 static void otaInstall(const String& url) {
   Serial.printf("[ota] installing %s\n", url.c_str());
@@ -206,22 +234,25 @@ static void otaLoop(bool online) {
     }
   }
   if (!online) return;
-  if (g_otaInstallNow) {
+  if (g_otaInstallNow) {  // "Install now" / "Update all"
     g_otaInstallNow = false;
-    if (g_otaLatestUrl.length() || otaCheck()) {
-      if (g_otaLatestUrl.length()) otaInstall(g_otaLatestUrl);
-    }
+    if (!g_otaLatestUrl.length()) otaRunCheck();
+    if (otaUpdateAvailable()) otaInstall(g_otaLatestUrl);
+    else if (g_otaLastCheckOk) g_otaStatus = "already up to date";
     return;
   }
-  if ((int32_t)(now - g_otaNextCheckMs) >= 0) {
-    // Daily, with a little jitter so several ESP32s don't all ask at once.
-    g_otaNextCheckMs = now + (otaCheck() ? OTA_CHECK_EVERY_MS : 3600000UL) + (esp_random() % 600000);
-  }
+  const uint32_t last = g_otaLastUseMs ? g_otaLastUseMs() : 0;
+  const bool checker = !g_otaIsChecker || g_otaIsChecker();
+  const uint32_t every = !g_otaLastCheckOk ? OTA_RETRY_MS : checker ? OTA_CHECK_EVERY_MS : OTA_BACKUP_CHECK_MS;
+  const bool due = (g_otaCheckAt && (int32_t)(now - g_otaCheckAt) >= 0) ||
+                   (g_otaLastCheckMs && now - g_otaLastCheckMs >= every);
+  // A GitHub check pauses the box for a second or two, so not while someone is turning the knob.
+  if (due && (!last || now - last > OTA_BUSY_MS)) otaRunCheck();
+
   // Auto-install release builds only (a "dev" build was flashed by hand on purpose), and only
-  // when nobody has touched the knob or remote for a while.
+  // when nobody has touched the knob or remote for a minute.
   if (g_otaAuto && String(FW_VERSION) != "dev" && otaUpdateAvailable() && g_otaMarkedGood &&
       (int32_t)(now - g_otaRetryAt) >= 0) {
-    const uint32_t last = g_otaLastUseMs ? g_otaLastUseMs() : 0;
     if (!last || now - last > OTA_IDLE_MS) {
       g_otaRetryAt = now + 3600000UL;  // only reached if the install fails
       otaInstall(g_otaLatestUrl);
