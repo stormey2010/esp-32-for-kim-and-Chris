@@ -137,9 +137,18 @@ static bool otaCheck() {
   filter["tag_name"] = true;
   filter["assets"][0]["name"] = true;
   filter["assets"][0]["browser_download_url"] = true;
-  JsonDocument d;
-  DeserializationError err = deserializeJson(d, http.getStream(), DeserializationOption::Filter(filter));
+  // Read the whole reply first (about 9 KB). Parsing straight from the connection gave up whenever
+  // the data paused for a second ("IncompleteInput"); getString() waits up to the 15 s timeout and
+  // also copes with chunked replies.
+  if (http.getSize() > 65536) {
+    g_otaStatus = "GitHub reply too large";
+    http.end();
+    return false;
+  }
+  const String body = http.getString();
   http.end();
+  JsonDocument d;
+  DeserializationError err = deserializeJson(d, body, DeserializationOption::Filter(filter));
   if (err) {
     g_otaStatus = String("GitHub reply unreadable: ") + err.c_str();
     return false;

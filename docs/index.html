@@ -92,7 +92,7 @@ function connect(cfg){
   $('#login').hidden=true;$('#app').hidden=false;setConn('Connecting…');
   client=mqtt.connect(brokerUrl(cfg.host),{username:cfg.user,password:cfg.pass,
     clientId:'web-'+Math.random().toString(16).slice(2,10),reconnectPeriod:4000,connectTimeout:10000,clean:true});
-  client.on('connect',()=>{setConn('Connected');client.subscribe(['aidot/+/state','aidot/+/online'])});
+  client.on('connect',()=>{setConn('Connected as '+cfg.user);client.subscribe(['aidot/+/state','aidot/+/online'])});
   client.on('reconnect',()=>setConn('Reconnecting…'));
   client.on('offline',()=>setConn('Offline: check your internet connection',true));
   client.on('error',e=>{
