@@ -28,7 +28,6 @@
 #include "home.h"  // boxes on the same Wi-Fi find each other
 #include "knob.h"
 #include "remote.h"  // Zigbee scene remote (ESP32-C6 build only)
-#include "share.h"   // copies of the other boxes' lights, takeover, lights.local
 #include "web_pages.h"
 
 static const char* AP_SSID = "ESP32";  // open network, no password, only while setting up
@@ -159,7 +158,6 @@ static bool syncFromCloud() {
   for (const BulbConfig& c : r.bulbs) bulbInit(g_bulbs[g_bulbCount++], c);
   saveBulbs();
   g_status = g_bulbCount ? "" : "Signed in, but this AiDot account has no lights.";
-  shareRefreshMine();
   Serial.printf("[cloud] %d light(s) saved\n", g_bulbCount);
   discoveryRestart();
   return true;
@@ -344,6 +342,17 @@ static void handleCloudSave() {
   g_server.send(303, "text/plain", "");
 }
 
+// Which AiDot account this box uses, as a short fingerprint (not the email), so the shared lights
+// page can put boxes on the same account together.
+static String accountTag() {
+  if (!g_userId.length()) return "";
+  uint32_t h = 2166136261u;  // FNV-1a
+  for (char c : g_userId) h = (h ^ (uint8_t)c) * 16777619u;
+  char b[9];
+  snprintf(b, sizeof(b), "%08x", (unsigned)h);
+  return b;
+}
+
 // Let the other boxes' pages (Kim's page showing Chris's lights, and back) use this box's API.
 static void allowPeerPages() {
   const String o = g_server.header("Origin");
@@ -371,7 +380,6 @@ static void buildState(JsonDocument& d) {
     o["on"] = b.on;
     o["bri"] = max(1, b.dim);
   }
-  if (g_standbyCount) shareStateJson(d["standby"].to<JsonArray>());
 }
 
 static void handleState() {
@@ -386,11 +394,6 @@ static void handleState() {
 // Switch bulb `which` ("all" or its index). on/bri: -1 = leave. Returns bulbs reached, or -1 if
 // there is no such bulb.
 static int applySet(const String& which, int on, int bri) {
-  if (which.startsWith("s")) {  // a light this box is standing in for ("s<n>", see share.h)
-    const int i = which.substring(1).toInt();
-    if (which.length() < 2 || i < 0 || i >= g_standbyCount) return -1;
-    return bulbSet(g_standby[i], on, bri) ? 1 : 0;
-  }
   int done = 0, tried = 0;
   for (int i = 0; i < g_bulbCount; i++) {
     if (which != "all" && which != String(i)) continue;
@@ -917,9 +920,6 @@ static void factoryReset() {
   g_prefs.begin("cloud", false);
   g_prefs.clear();
   g_prefs.end();
-  g_prefs.begin("share", false);
-  g_prefs.clear();
-  g_prefs.end();
 #if HAS_ZIGBEE_REMOTE
   g_prefs.begin("remote", false);
   g_prefs.clear();
@@ -1180,8 +1180,8 @@ void setup() {
     Serial.printf("[wifi] connected, IP %s  ->  http://%s  or  http://%s.local\n",
                   WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str(), g_hostname.c_str());
     configTime(0, 0, "pool.ntp.org", "time.google.com");
-    g_mdnsUp = MDNS.begin(g_hostname.c_str());
-    if (g_mdnsUp) MDNS.addService("http", "tcp", 80);
+    g_homeMdnsUp = MDNS.begin(g_hostname.c_str());
+    if (g_homeMdnsUp) MDNS.addService("http", "tcp", 80);
     if (g_bulbCount == 0 || !g_userId.length()) {
       syncFromCloud();
     } else {
@@ -1197,7 +1197,6 @@ void setup() {
 #endif
   }
 
-  shareBegin(g_server, lastUserInputMs);
   setupRoutes();
   const char* wanted[] = {"Origin"};
   g_server.collectHeaders(wanted, 1);
@@ -1246,7 +1245,6 @@ void loop() {
     knobLoop();
     if (WiFi.status() == WL_CONNECTED) homeLoop();
     cloudLoop(buildState, handleCloudCommand);
-    shareLoop(WiFi.status() == WL_CONNECTED);
 #if HAS_ZIGBEE_REMOTE
     remoteLoop();
 #endif

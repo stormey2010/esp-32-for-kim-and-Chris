@@ -4,6 +4,8 @@
 //  - One box per home checks GitHub for updates (every 5 minutes): the one with the lowest ID that
 //    is online. When it finds a new release it tells the others right away, and they install it too.
 //    If that box goes offline, the next one takes over within about a minute.
+//  - That same box also answers as http://lights.local, so one bookmark always reaches a box
+//    that's running. Each box still only controls its own lights.
 //  - Every box serves the same lights page: all boxes, grouped by AiDot account (e.g. Kim & Chris
 //    share one account, Emily has her own).
 #pragma once
@@ -13,6 +15,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <esp_mac.h>
+#include <mdns.h>
 
 #include "ota.h"
 
@@ -23,7 +26,6 @@ static const int MAX_PEERS = 6;
 
 struct Peer {
   String id, name, host, env, ver;
-  String acct, bv;  // its AiDot account fingerprint and bulb-list version (see share.h)
   IPAddress ip;
   uint32_t seenMs = 0;  // 0 = empty slot
 };
@@ -32,9 +34,13 @@ static Peer g_peers[MAX_PEERS];
 static String g_boxId;     // MAC address, 12 hex digits
 static String g_boxName;   // set on the Settings page ("Kim", "Chris", "Emily"…)
 static String g_hostname;  // from the name: "kim" -> http://kim.local
-static String g_homeAcct, g_homeBv;  // this box's, set by share.h
-static void (*g_homeOnPeer)(const Peer&) = nullptr;  // share.h: a hello arrived
 static WiFiUDP g_homeUdp;
+static bool g_homeMdnsUp = false;  // set once MDNS.begin() worked
+static bool g_lightsNameOwned = false;
+static IPAddress g_lightsNameIp;
+static uint32_t g_leadSinceMs = 0;
+static const char* LIGHTS_HOSTNAME = "lights";
+static void homeLightsName();
 static bool g_homeUp = false;
 static uint32_t g_homeHelloAt = 0;
 
@@ -102,10 +108,6 @@ static void homeSend(const char* type) {
   d["env"] = FW_ENV;
   d["ver"] = FW_VERSION;
   d["latest"] = g_otaLatest;
-  if (g_homeAcct.length()) {
-    d["acct"] = g_homeAcct;
-    d["bv"] = g_homeBv;
-  }
   String s;
   serializeJson(d, s);
   g_homeUdp.beginPacket(IPAddress(255, 255, 255, 255), HOME_PORT);
@@ -163,8 +165,6 @@ static void homeHandlePacket(const char* buf, IPAddress from) {
   slot->host = String(d["host"] | "").substring(0, 32);
   slot->env = String(d["env"] | "").substring(0, 20);
   slot->ver = String(d["ver"] | "").substring(0, 20);
-  slot->acct = String(d["acct"] | "").substring(0, 8);
-  slot->bv = String(d["bv"] | "").substring(0, 8);
   slot->ip = from;
   slot->seenMs = millis() | 1;
   if (isNew) {
@@ -174,7 +174,6 @@ static void homeHandlePacket(const char* buf, IPAddress from) {
   }
 
   otaPeerKnowsRelease(String(d["latest"] | ""));
-  if (g_homeOnPeer) g_homeOnPeer(*slot);
   if (String(d["t"] | "") == "go") {
     Serial.printf("[home] %s says: update now\n", slot->name.c_str());
     g_otaInstallNow = true;
@@ -203,6 +202,36 @@ static void homeLoop() {
   if ((int32_t)(millis() - g_homeHelloAt) >= 0) {
     homeSend("hi");
     g_homeHelloAt = millis() + HOME_HELLO_EVERY_MS;
+  }
+  static uint32_t nameCheckMs = 0;
+  if (millis() - nameCheckMs > 1000) {
+    nameCheckMs = millis();
+    homeLightsName();
+  }
+}
+
+// http://lights.local -> the lead box (online box with the lowest ID). It waits 5 s after becoming
+// the lead, so two boxes don't claim the name at once when one comes back.
+static void homeLightsName() {
+  const uint32_t now = millis();
+  const bool lead = homeIsChecker();
+  if (!lead) g_leadSinceMs = 0;
+  else if (!g_leadSinceMs) g_leadSinceMs = now | 1;
+  const bool want = lead && g_homeMdnsUp && g_hostname != LIGHTS_HOSTNAME && now - g_leadSinceMs > 5000;
+  const IPAddress ip = WiFi.localIP();
+  if (g_lightsNameOwned && (!want || ip != g_lightsNameIp)) {
+    mdns_delegate_hostname_remove(LIGHTS_HOSTNAME);
+    g_lightsNameOwned = false;
+  }
+  if (want && !g_lightsNameOwned) {
+    mdns_ip_addr_t a = {};
+    a.addr.type = ESP_IPADDR_TYPE_V4;
+    a.addr.u_addr.ip4.addr = (uint32_t)ip;
+    if (mdns_delegate_hostname_add(LIGHTS_HOSTNAME, &a) == ESP_OK) {
+      g_lightsNameOwned = true;
+      g_lightsNameIp = ip;
+      Serial.println("[home] answering as http://lights.local");
+    }
   }
 }
 

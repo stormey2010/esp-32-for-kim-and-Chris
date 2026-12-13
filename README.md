@@ -102,14 +102,12 @@ topic write aidot/+/set
 
 ### If a box goes offline, or the power goes out
 
-The boxes back each other up, so you can always do everything from whichever box is up:
+Each box is independent: it keeps its own saved copy of everything it needs (Wi-Fi, AiDot login, its bulbs and their keys, knob and remote settings, remote-access login) and keeps its own lights working by itself. It doesn't need the internet, the AiDot cloud, your server or the other boxes.
 
-- **Every box keeps its own saved copy** of its Wi-Fi, AiDot login, bulbs and keys, knob and remote settings, and remote-access login. It doesn't need the internet, the AiDot cloud, your server or the other boxes to keep working; the knob, remote and its lights page work on their own.
-- **Every box also keeps a copy of the other boxes' lights** (Kim & Chris's on Emily's box, Emily's on Kim's and Chris's), saved in flash so it survives power cuts. Copies update by themselves when someone adds or renames a bulb.
-- **Takeover:** if all the boxes of an account are offline for 90 seconds (for example Emily's box is unplugged), one of the remaining boxes starts running those lights itself. They show up on the dashboard and the remote dashboard as "Emily (run by Kim)" and work as normal. When Emily's box comes back, it gets them back automatically. Knobs and remotes still control only their own account's lights.
-- **Only one box left?** It runs every light in the house, serves http://lights.local and the remote dashboard, and checks for updates. When the others come back, the work is shared out again.
-- **After a power cut:** each box starts by itself. If the router isn't back yet, the box keeps retrying your Wi-Fi in the background (every 30 seconds) and carries on as soon as it can connect. Takeovers wait until the boxes have been up for 2 minutes, so a slow-starting box isn't replaced needlessly.
-- **Internet down, Wi-Fi up:** everything at home keeps working. Only the remote dashboard and updates wait for the internet to come back.
+- **A box goes offline:** only that box's knob (and remote) stop. The other boxes and their lights carry on. Lights on the Kim & Chris account still work from whichever of those two boxes is up, because both are signed in to it. When the box comes back, it rejoins by itself.
+- **http://lights.local** always opens a box that's running, so one bookmark keeps working. Remote access and update checks also keep going as long as any box is up.
+- **After a power cut:** each box starts by itself. If the router isn't back yet, the box keeps retrying your Wi-Fi in the background (every 30 seconds) and carries on as soon as it can connect.
+- **Internet down, Wi-Fi up:** everything at home keeps working. Only the remote dashboard and updates wait for the internet.
 - **Your server or the remote broker down:** everything at home keeps working. The boxes reconnect by themselves when it's back.
 
 ### Who controls what
@@ -442,9 +440,7 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 
 | Request | Does |
 |---|---|
-| `GET /api/state` | `box` (this box's name), `acct` (short fingerprint of its AiDot account, used to group boxes; not the email), `peers` (other boxes in the home: `name`, `ip`, `host`, `board`, `version`), `bulbs`: `id`, `name`, `online`, `on`, `bri` (1–100), and `standby` (only while taking over another account: `acct`, `name`, `bulbs` whose `i` is `"s<n>"`) |
-| `GET/POST /api/set?i=s0&on=1` | switch a light this box is standing in for (`i` from `standby`) |
-| `GET /api/share` | this box's bulb list including keys. Answered only to the other boxes on the Wi-Fi (HTTP 403 for anyone else) |
+| `GET /api/state` | `box` (this box's name), `acct` (short fingerprint of its AiDot account, used to group boxes; not the email), `peers` (other boxes in the home: `name`, `ip`, `host`, `board`, `version`) and `bulbs`: `id`, `name`, `online`, `on`, `bri` (1–100) |
 | `GET/POST /api/set?i=0&on=1` | bulb 0 on (`on=0` = off) |
 | `GET/POST /api/set?i=0&bri=40` | bulb 0 to 40% (also turns it on) |
 | `GET/POST /api/set?i=all&on=0` | every bulb off |
@@ -461,16 +457,11 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 
 The other boxes in the home may call `/api/state` and `/api/set` from their own pages (CORS is allowed only for their addresses).
 
-### Redundancy (`share.h`)
-
-- Hellos also carry `acct` (account fingerprint) and `bv` (bulb-list version). When a box hears a `bv` it doesn't have for another account, it fetches `GET /api/share` from that box (at most every 30 s, and not while the knob is in use) and saves it in the `share` settings namespace (up to 3 other accounts). A box that switches to a different AiDot account is removed from its old account's entry. An entry no box uses any more is forgotten.
-- Takeover: when no box with that `acct` has said hello for 90 s and the box has been up for 2 minutes, the **lead box** (the online box with the lowest ID, which is also the update checker) loads the saved bulbs into its standby set and connects to them, logging in with that account's user id. It releases them as soon as a box of that account says hello again, or when a box with a lower ID becomes the lead.
-- `lights.local`: the lead box adds an mDNS name `lights` pointing at itself (after 5 s as lead) and removes it when it stops being the lead.
-- A takeover box only connects to another account's bulbs while that account's own boxes are offline, so normally each bulb has the same connections as before. Kim's and Chris's boxes share an account, so both connect to those bulbs. **Not yet tested:** whether these bulbs allow two local connections at once. If one of the two boxes keeps showing a shared bulb as offline while the other controls it fine, that's the reason; report it so the boxes can be changed to let one of them handle each shared bulb.
-
 ### Home group (boxes finding each other)
 
 Every 20 s each box broadcasts a one-line JSON "hello" to UDP port **46667** on its Wi-Fi: `{"app":"aidot-knob","t":"hi","id":"<MAC>","name":"Kim","host":"kim","env":"xiao-esp32c6","ver":"v1.0.3","latest":"v1.0.3"}`. A box that hasn't said hello for 75 s is dropped. The online box with the lowest `id` polls GitHub every 5 minutes. When any box hears a `latest` newer than it knows, it checks GitHub itself (at most once a minute) and installs its own board's file. `"t":"go"` (sent by **Update all**) makes every box install now. A forged packet can only make a box check GitHub or install the newest real release from this repo.
+
+The lead box (the online box with the lowest `id`) also adds the mDNS name `lights` for itself, 5 s after becoming the lead, and removes it when another box takes over that role. So `http://lights.local` always reaches a running box.
 
 ### Bulb protocol (ported from Home Assistant's `aidot` integration / python-aidot 0.3.59)
 
@@ -499,8 +490,7 @@ Every 20 s each box broadcasts a one-line JSON "hello" to UDP port **46667** on 
 | `esp32_aidot/ota.h` | Firmware updates: GitHub Releases check, install, 60-second rollback guard |
 | `esp32_aidot/cloud.h` | Remote access: MQTT connection to your broker (Espressif's esp-mqtt, TLS verified with the built-in CA bundle), state publishing, commands from the dashboard |
 | `docs/index.html` | The remote dashboard, served by GitHub Pages (uses the bundled [MQTT.js](https://github.com/mqttjs/MQTT.js), MIT licence, in `docs/vendor/`) |
-| `esp32_aidot/share.h` | Redundancy: copies of the other boxes' bulb lists, takeover of an offline account's lights, `lights.local` |
-| `esp32_aidot/home.h` | Home group: boxes on the same Wi-Fi find each other, share update news, box names and `.local` addresses |
+| `esp32_aidot/home.h` | Home group: boxes on the same Wi-Fi find each other, share update news, box names, `.local` addresses and `lights.local` |
 | `esp32_aidot/zigbee_remote.h` | (C6 only) Zigbee coordinator, Tuya remote setup, button-press decoding |
 | `esp32_aidot/remote.h` | (C6 only) Remote button → action/bulb settings, paired-remote list |
 | `esp32_aidot/aidot_cloud.h` | AiDot cloud login and bulb list |
@@ -533,6 +523,7 @@ The MQTT client runs in its own task at the same priority as the main loop, so a
 
 ### Limitations
 
+- Kim's and Chris's boxes share an account, so both connect to the same bulbs. **Not yet tested:** whether these bulbs allow two local connections at once. If one box keeps showing a shared bulb as offline while the other controls it fine, that's the reason, and the boxes would need to split the shared bulbs between them.
 - Up to 12 bulbs and 8 remotes. On/off and brightness only (no colour or effects, on purpose).
 - The Zigbee remote code follows the ZHA/zha-quirks protocol and compiles against the Espressif Zigbee SDK, but it hasn't been tested with a physical TS0043 yet. The serial monitor shows `[zigbee]` and `[remote]` lines for joins and presses.
 
@@ -626,7 +617,7 @@ gh release view v1.0.2                                 # should list 4 firmware-
 1. `pio run -e esp32dev && pio run -e xiao-esp32c6`: both must say `[SUCCESS]`, with no new warnings.
 2. Don't commit secrets. Wi-Fi and AiDot logins are only ever entered on the device's setup page, never in code or `platformio.ini`.
 3. Keep `esp32dev` behaving the same for Emily. The Zigbee/remote code sits behind `#if HAS_ZIGBEE_REMOTE`, which is only on for the C6 build.
-4. Don't change the `nvs` partition or the settings key names (`aidot`, `knob`, `remote`, `ota`, `cloud`, `share`, `zb` namespaces), or boards in the field lose their settings on update.
+4. Don't change the `nvs` partition or the settings key names (`aidot`, `knob`, `remote`, `ota`, `cloud`, `zb` namespaces), or boards in the field lose their settings on update.
 5. Never change `partitions_zigbee.csv` (or the `min_spiffs.csv` choice) once boards are in use: the partition table isn't updated over the air, so a new layout would need every box re-flashed by USB.
 6. Don't change the home-group or MQTT message formats (UDP 46667) in a way older boxes can't read: during an update, boxes on old and new versions talk to each other.
 7. Bump the version tag to release.
