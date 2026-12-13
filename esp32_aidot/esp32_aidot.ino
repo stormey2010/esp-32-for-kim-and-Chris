@@ -362,6 +362,33 @@ static void allowPeerPages() {
   }
 }
 
+// May a browser request that changes something come from this page? A web page on any other site
+// could otherwise quietly post forms to the box while you're on the home Wi-Fi (erase settings,
+// upload firmware...). Browsers always say where such a request comes from (the Origin header).
+// No Origin = not from a web page (curl, scripts), which is fine. The setup network is exempt:
+// phones open it under all sorts of captive-portal addresses, and no outside site is reachable there.
+static bool requestFromOwnPages() {
+  if (g_portal) return true;
+  const String o = g_server.header("Origin");
+  if (!o.length()) return true;
+  if (!o.startsWith("http://")) return false;  // includes "null" (sandboxed / file pages)
+  String host = o.substring(7);
+  if (host.endsWith(":80")) host.remove(host.length() - 3);
+  if (host == WiFi.localIP().toString() || host.equalsIgnoreCase(g_hostname + ".local")) return true;
+  // The page was opened under a name the router gives the box (e.g. http://emily.lan/ or
+  // http://emily/). Only home-network names count, never an internet domain.
+  String self = g_server.hostHeader();
+  if (self.endsWith(":80")) self.remove(self.length() - 3);
+  if (host.equalsIgnoreCase(self)) {
+    String h = host;
+    h.toLowerCase();
+    if (h.indexOf('.') < 0 || h.endsWith(".lan") || h.endsWith(".home") || h.endsWith(".home.arpa") ||
+        h.endsWith(".internal") || h.endsWith(".localdomain"))
+      return true;
+  }
+  return homeOriginAllowed(o);  // lights.local and the other boxes' pages
+}
+
 // This box's state: the lights page, the other boxes' pages and the remote dashboard all use it.
 static void buildState(JsonDocument& d) {
   d["status"] = g_status;
@@ -740,6 +767,12 @@ static void setupUpdateRoutes() {
         HTTPUpload& u = g_server.upload();
         if (u.status == UPLOAD_FILE_START) {
           g_uploadOk = false;
+          // The file arrives before the request checks run, so check here: never install a file
+          // sent by another website.
+          if (!requestFromOwnPages()) {
+            Serial.println("[ota] upload refused: sent from another website");
+            return;
+          }
           Serial.printf("[ota] upload %s\n", u.filename.c_str());
           Update.begin(UPDATE_SIZE_UNKNOWN);
         } else if (u.status == UPLOAD_FILE_WRITE) {
@@ -945,6 +978,15 @@ static void handleReset() {
 }
 
 static void setupRoutes() {
+  // Every request that changes something must come from the box's own pages (see above).
+  g_server.addMiddleware([](WebServer& s, Middleware::Callback next) -> bool {
+    if (s.method() != HTTP_GET && s.method() != HTTP_HEAD && s.method() != HTTP_OPTIONS && !requestFromOwnPages()) {
+      Serial.printf("[web] refused %s from another website (%s)\n", s.uri().c_str(), s.header("Origin").c_str());
+      s.send(403, "text/plain", "Refused: this request came from another website.");
+      return true;
+    }
+    return next();
+  });
   g_server.on("/style.css", HTTP_GET, [] {
     g_server.sendHeader("Cache-Control", "max-age=86400");
     g_server.send_P(200, "text/css", PAGE_STYLE);
@@ -1009,7 +1051,7 @@ static void setupRoutes() {
 // ------------------------------------------------------------------ Wi-Fi
 
 static bool connectWifi() {
-  WiFi.setHostname(g_hostname.c_str());
+  WiFi.setHostname(homeNetworkName().c_str());  // router device list: "Emilys-Box"
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);  // much snappier TCP to the bulbs
   WiFi.begin(g_cfg.wifiSsid.c_str(), g_cfg.wifiPass.c_str());
@@ -1188,7 +1230,10 @@ void setup() {
                   WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str(), g_hostname.c_str());
     configTime(0, 0, "pool.ntp.org", "time.google.com");
     g_homeMdnsUp = MDNS.begin(g_hostname.c_str());
-    if (g_homeMdnsUp) MDNS.addService("http", "tcp", 80);
+    if (g_homeMdnsUp) {
+      MDNS.setInstanceName(homeFriendlyName().c_str());  // "Emily's Box" in Bonjour / device lists
+      MDNS.addService("http", "tcp", 80);
+    }
     if (g_bulbCount == 0 || !g_userId.length()) {
       syncFromCloud();
     } else {

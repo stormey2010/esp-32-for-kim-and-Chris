@@ -51,10 +51,13 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin-top:22px}
 
 <form id="login" class="card" hidden>
   <b>Connect to your lights</b>
-  <p class="hint">Use the same broker address, username and password you entered in a box's
-  Settings → Remote access. They're saved only in this browser.</p>
+  <p class="hint">Use the same username and password you entered in a box's Settings → Remote
+  access. They're saved only in this browser.</p>
+  <p class="hint" id="hostShown" hidden>Server: <span id="hostName"></span> · <a href="#" id="hostChange">change</a></p>
+  <div id="hostRow">
   <label for="host">Broker address</label>
   <input type="text" id="host" placeholder="abc123.s1.eu.hivemq.cloud or wss://…/mqtt" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+  </div>
   <label for="user">Username</label>
   <input type="text" id="user" autocomplete="username" autocapitalize="off" spellcheck="false" required>
   <label for="pass">Password</label>
@@ -107,13 +110,22 @@ function connect(cfg){
   });
 }
 
+// The server address is remembered separately (also after Sign out), so later sign-ins only need
+// the username and password.
+const HOST_KEY='aidot-remote-host';
+function savedHost(){try{return localStorage.getItem(HOST_KEY)||''}catch(e){return ''}}
+function showHost(h){$('#host').value=h;$('#hostName').textContent=h;$('#hostShown').hidden=!h;$('#hostRow').hidden=!!h}
+$('#hostChange').addEventListener('click',ev=>{ev.preventDefault();$('#hostShown').hidden=true;$('#hostRow').hidden=false;$('#host').focus()});
 function showLogin(cfg){
   $('#app').hidden=true;$('#login').hidden=false;
-  if(cfg){$('#host').value=cfg.host||'';$('#user').value=cfg.user||''}
+  showHost((cfg&&cfg.host)||savedHost());
+  if(cfg)$('#user').value=cfg.user||'';
+  ($('#hostRow').hidden?($('#user').value?$('#pass'):$('#user')):$('#host')).focus();
 }
 $('#login').addEventListener('submit',ev=>{
   ev.preventDefault();
   const cfg={host:$('#host').value.trim(),user:$('#user').value.trim(),pass:$('#pass').value};
+  try{localStorage.setItem(HOST_KEY,cfg.host)}catch(e){}
   if($('#remember').checked)localStorage.setItem(KEY,JSON.stringify(cfg));else localStorage.removeItem(KEY);
   connect(cfg);
 });
@@ -172,13 +184,16 @@ function updateAll(){const on=Object.entries(boxes).filter(([,b])=>b.online);
   if(!confirm('Install the newest firmware release on every online box now? Each restarts (about 30 s).'))return;
   on.forEach(([id])=>send(id,{cmd:'update'}))}
 
-// A sign-in link (…/#c=<base64 of {"host","user","pass"}>) saves the login and connects. The part after
+// A sign-in link (…/#c=<base64 of {"host","user","pass"}>) saves the login and connects; one with only
+// {"host"} just remembers the server, so you type only the username and password. The part after
 // # never leaves the phone (browsers don't send it to the web server), and it's removed from the address bar.
 (function(){const m=location.hash.match(/^#c=([A-Za-z0-9+/=_-]+)$/);if(!m)return;
   try{const c=JSON.parse(atob(m[1].replace(/-/g,'+').replace(/_/g,'/')));
+    if(c.host)localStorage.setItem(HOST_KEY,c.host);
     if(c.host&&c.user&&c.pass)localStorage.setItem(KEY,JSON.stringify({host:c.host,user:c.user,pass:c.pass}))}catch(e){}
   history.replaceState(null,'',location.pathname)})();
-const cfg=saved();if(cfg)connect(cfg);else showLogin(null);
+const cfg=saved();if(cfg&&cfg.host&&!savedHost())try{localStorage.setItem(HOST_KEY,cfg.host)}catch(e){}
+if(cfg)connect(cfg);else showLogin(null);
 </script>
 </body>
 </html>

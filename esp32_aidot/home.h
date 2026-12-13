@@ -65,6 +65,25 @@ static String homeHostFromName(const String& name) {
   return h.length() ? h : String("aidot");
 }
 
+// How the box shows up in lists of devices. "Emily" -> "Emily's Box" (Apple / Bonjour device
+// lists, which allow spaces) and "Emilys-Box" (the router's device list, which only allows letters,
+// digits and hyphens). The web address stays http://emily.local.
+static String homeFriendlyName() {
+  String n = g_boxName;
+  n.trim();
+  if (!n.length()) return "AiDot Box";
+  if (n.length() > 20) n = n.substring(0, 20);
+  return n + (n.endsWith("s") || n.endsWith("S") ? "' Box" : "'s Box");
+}
+static String homeNetworkName() {
+  String h;
+  for (char c : homeFriendlyName()) {
+    if (isalnum((unsigned char)c)) h += c;
+    else if (c == ' ' && h.length() && h[h.length() - 1] != '-') h += '-';
+  }
+  return h.substring(0, 32);  // "Emilys-Box", "Chris-Box", "AiDot-Box"
+}
+
 static String homeDisplayName() {
   return g_boxName.length() ? g_boxName : "Box " + g_boxId.substring(8);
 }
@@ -130,6 +149,7 @@ static bool homeOriginAllowed(const String& origin) {
   if (!origin.startsWith("http://")) return false;
   String host = origin.substring(7);
   if (host.endsWith(":80")) host.remove(host.length() - 3);
+  if (host.equalsIgnoreCase(String(LIGHTS_HOSTNAME) + ".local")) return true;  // the shared page
   for (const Peer& p : g_peers) {
     if (!homePeerAlive(p)) continue;
     if (host == p.ip.toString() || host.equalsIgnoreCase(p.host + ".local")) return true;

@@ -32,7 +32,7 @@ Open any of these in a browser on the home Wi-Fi. **Every box shows the same das
 | Emily | **http://emily.local** | http://emily.local/knob | (no remote) | http://emily.local/setup | http://emily.local/update |
 
 - The `.local` names come from each box's **Box name** in Settings (`Kim` is automatic; type `Chris` and `Emily` on theirs). A box with no name is at `http://aidot.local`.
-- `.local` works on iPhones, iPads, Macs and Windows PCs. **On Android**, or if a `.local` address won't load, use the IP address instead, for example `http://192.168.1.57`. To find it, open any box that does load and tap the other box's button at the top of the dashboard (those buttons use IP addresses), or look in your router's device list (the boxes are listed as `kim`, `chris`, `emily`). Give each box a fixed IP in the router ("DHCP reservation") so bookmarks never break.
+- `.local` works on iPhones, iPads, Macs and Windows PCs. **On Android**, or if a `.local` address won't load, use the IP address instead, for example `http://192.168.1.57`. To find it, open any box that does load and tap the other box's button at the top of the dashboard (those buttons use IP addresses), or look in your router's device list (the boxes are listed as `Kims-Box`, `Chris-Box` and `Emilys-Box`; on Macs and iPhones, as *Kim's Box*, *Chris' Box*, *Emily's Box*). Give each box a fixed IP in the router ("DHCP reservation") so bookmarks never break.
 - These `.local` / IP addresses only work on the home Wi-Fi. **From anywhere else, use the remote dashboard: https://stormey2010.github.io/esp-32-for-kim-and-Chris/** (needs the one-time setup below).
 - Very first setup (or after **Erase everything**): the box makes its own open Wi-Fi called `ESP32`; join it and go to **http://192.168.4.1**. See [section 5](#5-first-time-setup).
 
@@ -79,7 +79,7 @@ protocol websockets
 allow_anonymous false
 password_file /mosquitto/config/passwd
 acl_file /mosquitto/config/acl
-max_connections 40
+max_connections 100
 max_packet_size 4096
 max_keepalive 120
 ```
@@ -98,8 +98,10 @@ topic write aidot/+/set
 ```
 
 - Make the passwords with `mosquitto_passwd -b passwd box '<long random password>'` (and the same for `phone`).
+- **One login for everything** (what's used here): a user with `topic readwrite aidot/+/+` in the `acl` works on the boxes and on the dashboard. Simpler, but anyone who learns it could also pretend to be a box, so make it long.
+- **Rate limiting:** Mosquitto can't slow down password guessing, and behind a tunnel it can't even see who's connecting. So the tunnel points at a small nginx gate (`nginx:1.27-alpine`, about 2 MB of RAM) that forwards to Mosquitto. It keys on Cloudflare's `CF-Connecting-IP` header and allows each internet address 10 connection attempts a minute (bursts of 15), at most 12 open connections, and 120 attempts a minute from everyone together. Anything over gets HTTP 429, and anything that isn't a WebSocket gets 404. Normal use stays far below that: each box opens one connection and keeps it, retrying every 15 s after an outage. Example config: `limit_req_zone $visitor zone=per_visitor:2m rate=10r/m;` with `limit_req zone=per_visitor burst=15 nodelay;` and `limit_conn open_per_visitor 12;` in the `location`, where `$visitor` maps from `$http_cf_connecting_ip`.
 - Run `eclipse-mosquitto:2` with the config folder mounted read-only and a data folder for retained messages. Lock the container down (`read_only`, `cap_drop: [ALL]`, `no-new-privileges`, a small `mem_limit`).
-- Point an HTTPS tunnel or reverse proxy at port 9001 (Cloudflare Tunnel, Caddy…).
+- Point an HTTPS tunnel or reverse proxy at the gate (or straight at port 9001 without one): Cloudflare Tunnel, Caddy…
 - On the boxes, the broker address is `wss://<your hostname>/mqtt` with the **box** login. On the dashboard, use the same address with the **phone** login.
 
 **What it costs the ESP32:** nothing while the broker address is empty. When it's set: one TLS connection (about 35–45 KB of RAM; both chips have plenty), a keep-alive ping every 60 s, and a small message only when a light changes (plus one every 5 minutes). Commands arrive instantly over that open connection, so nothing is polled. The connection runs in its own task at the same priority as the knob loop, and it's closed during a firmware install to free memory. `GET /api/ota` reports `free_heap`, `min_free_heap` (lowest since boot) and the remote-access status.
@@ -524,7 +526,8 @@ The MQTT client runs in its own task at the same priority as the main loop, so a
 
 - The repo contains **no personal settings**. Your Wi-Fi and AiDot login are typed into the ESP32's setup page and stored only in its flash, so that "Re-sync" works. The only fixed values in the code are AiDot's public app ID and public key, which are the same ones Home Assistant uses.
 - The web pages have no login, so anyone on your Wi-Fi can switch the lights or upload firmware. That's the same trust level as the AiDot app on your network.
-- Remote access goes only through your own broker login. The box checks the broker's TLS certificate, and the dashboard connects over secure WebSockets. Anyone with that login can switch the lights and trigger an update (of the real release from this repo, nothing else).
+- Other websites can't use the box through your browser: anything that changes something (switching lights, settings, erasing, firmware upload) is refused unless it comes from the box's own pages, another box's pages or lights.local. Scripts and `curl` on the home network still work.
+- Remote access goes only through your own broker login. The box checks the broker's TLS certificate, and the dashboard connects over secure WebSockets. Password guessing is slowed to 10 tries a minute per internet address (see the rate-limiting note above), so use a long password. Anyone with that login can switch the lights and trigger an update (of the real release from this repo, nothing else).
 - Updates are fetched over HTTPS with GitHub's certificate checked (the ESP32's built-in list of trusted certificate authorities), so only firmware really published in this repo's Releases is installed. The AiDot cloud login (used only at setup and for **Re-sync bulbs**) still skips the certificate check; the password is RSA-encrypted before it's sent.
 
 ### Limitations
