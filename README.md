@@ -17,13 +17,51 @@ A small box with a **knob** (and, on the C6 version, a **wireless 3-button remot
 | Chris | Kim & Chris's (shared) | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | type `Chris` | `http://chris.local` |
 | Emily | Emily's own | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` | type `Emily` | `http://emily.local` |
 
-**All three boxes are on the same Wi-Fi and share one lights page**, whichever box you open. They find each other by themselves (no setup). The page has one section per AiDot account: **Kim & Chris** (the boxes signed in to the shared account) and **Emily** (her own account). Which account a box uses is just the AiDot login in its Settings.
+## Quick reference
 
-**Each box's knob (and Kim's remote) controls lights from its own account only.** Pick which ones in **Settings → Lights this box controls** (also on the Knob page): Kim and Chris choose from the shared lights, Emily from hers.
+### Dashboard addresses
 
-**Updates:** one box on the Wi-Fi checks this repo's GitHub Releases **every 5 minutes**. When it finds a new release it tells the other boxes straight away, and each installs the file for its own board. So you can publish a release from anywhere (phone, laptop, an agent) and every box has it within about 5–10 minutes. See [section 9](#9-firmware-updates).
+Open any of these in a browser on the home Wi-Fi. **Every box shows the same dashboard** (all lights from all three boxes, in two sections: **Kim & Chris** and **Emily**), so use whichever one you like.
 
-> **Moving Emily's box over from esp32-for-emily:** flash `esp32dev` over USB **once** (section 4 or 12). Her Wi-Fi, AiDot login, bulbs and knob settings are kept, because the settings format and flash layout are the same. From then on it updates itself.
+| Box | Dashboard (lights) | Knob settings | Remote settings | Settings | Firmware update |
+|---|---|---|---|---|---|
+| Kim | **http://kim.local** | http://kim.local/knob | http://kim.local/remote | http://kim.local/setup | http://kim.local/update |
+| Chris | **http://chris.local** | http://chris.local/knob | (no remote) | http://chris.local/setup | http://chris.local/update |
+| Emily | **http://emily.local** | http://emily.local/knob | (no remote) | http://emily.local/setup | http://emily.local/update |
+
+- The `.local` names come from each box's **Box name** in Settings (`Kim` is automatic; type `Chris` and `Emily` on theirs). A box with no name is at `http://aidot.local`.
+- `.local` works on iPhones, iPads, Macs and Windows PCs. **On Android**, or if a `.local` address won't load, use the IP address instead, for example `http://192.168.1.57`. To find it, open any box that does load and tap the other box's button at the top of the dashboard (those buttons use IP addresses), or look in your router's device list (the boxes are listed as `kim`, `chris`, `emily`). Give each box a fixed IP in the router ("DHCP reservation") so bookmarks never break.
+- The dashboard only works on the home Wi-Fi. From outside the house you can't open it, but you can still update the boxes (next section).
+- Very first setup (or after **Erase everything**): the box makes its own open Wi-Fi called `ESP32`; join it and go to **http://192.168.4.1**. See [section 5](#5-first-time-setup).
+
+### Who controls what
+
+- Kim's and Chris's boxes are signed in to the **same AiDot account** (their shared lights). Emily's box is signed in to **hers**. The AiDot login is in each box's Settings.
+- Each box's knob (and Kim's remote) controls **lights from its own account only**. Pick which ones in **Settings → Lights this box controls** → **Save lights** (the same setting is on the Knob page). Kim's remote buttons are set at http://kim.local/remote.
+
+### Updating over the air (no USB cable)
+
+Every box needs **one USB flash** first ([section 4](#4-flash-the-firmware)). After that, never again:
+
+**A. From anywhere, even away from home (the normal way): publish a GitHub Release.**
+1. Push your code changes to `main`.
+2. Make a new, higher version tag. Either:
+   - on a computer: `git tag v1.0.1 && git push origin v1.0.1`, or
+   - on github.com (works on a phone): this repo → **Actions** → **Release firmware** → **Run workflow** → type the version, e.g. `v1.0.1` → **Run workflow**.
+3. GitHub builds the firmware for every board (about 3 minutes) and publishes it as a Release.
+4. One of the boxes checks GitHub every 5 minutes. When it sees the new version it tells the other two right away, and each one downloads the file for its own board. Each installs once its knob/remote hasn't been touched for 1 minute, restarts (about 30 seconds; the lights stay as they are) and is done. **Total: about 5–10 minutes after the build finishes.**
+
+**B. At home, right now:** open any box's **Firmware update** page (e.g. http://kim.local/update):
+- **Check for updates**, then **Install … now** updates that one box immediately.
+- **Update all boxes now** makes all three install the newest release immediately, even if someone is using a knob.
+
+**C. At home, with your own build (no release):** on the Firmware update page, **Upload a file** and pick the `.bin` (`firmware.bin` from PlatformIO, or `firmware-<board>.bin` from a release). Kim's box takes the `xiao-esp32c6` file; Chris's and Emily's take the `esp32dev` file. A wrong file is refused and nothing changes. The same from a terminal: `curl -F "fw=@.pio/build/esp32dev/firmware.bin" http://chris.local/update/upload`.
+
+**Check it worked:** the Firmware update page (or http://kim.local/api/ota) shows the running version on each box, and **Boxes in this home** lists all three versions. If a new version ever fails to start, the box goes back to the previous one by itself within a minute.
+
+Automatic installs can be switched off per box on its Firmware update page. Boxes running a `dev` build (flashed over USB from your own computer) don't auto-update until you install a release on them once (B or C). Full details: [section 9](#9-firmware-updates); terminal commands for scripts/agents: [section 12](#12-command-line-guide-for-scripts-and-ai-agents).
+
+> **Moving Emily's box over from esp32-for-emily:** flash `esp32dev` over USB **once** (section 4 or 12). Her Wi-Fi, AiDot login, bulbs and knob settings are kept, because the settings format and flash layout are the same. Then set her Box name to `Emily` in Settings. From then on it updates itself.
 
 **Contents**
 1. [Shopping list](#1-shopping-list)
