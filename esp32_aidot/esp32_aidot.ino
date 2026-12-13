@@ -24,6 +24,7 @@
 #include "aidot_cloud.h"
 #include "countries.h"
 #include "knob.h"
+#include "ota.h"
 #include "remote.h"  // Zigbee scene remote (ESP32-C6 build only)
 #include "web_pages.h"
 
@@ -184,7 +185,8 @@ static void sendSetupPage() {
   }
   h += F("</select><button class=\"primary\" type=\"submit\">Save &amp; connect</button></form>");
   h += F("<footer>");
-  if (!g_portal) h += F("<a class=\"btn\" href=\"/\">&larr; Back to lights</a>");
+  if (!g_portal) h += F("<a class=\"btn\" href=\"/\">&larr; Back to lights</a>"
+                        "<a class=\"btn\" href=\"/update\">Firmware update</a>");
   h += F("<form method=\"post\" action=\"/reset\" onsubmit=\"return confirm('Erase all settings?')\">"
          "<button class=\"danger\" type=\"submit\">Erase everything</button></form></footer>");
   h += F("</main></body></html>");
@@ -332,8 +334,9 @@ static void sendKnobPage() {
   h += F("<h1>Knob</h1>");
   if (g_server.hasArg("saved")) h += F("<div class=\"card\">Saved ✓</div>");
   h += F("<div class=\"card\"><b>Live:</b> controls <span id=\"kt\">…</span><br>"
-         "Last input: <span id=\"ki\">…</span><p class=\"hint\">Turn or press the knob to test "
-         "the wiring. Pins: CLK=GPIO");
+         "Last input: <span id=\"ki\">…</span><br>Noise ignored: <span id=\"kr\">0</span> steps"
+         "<p class=\"hint\">Turn or press the knob to test the wiring. Turning <b>clockwise</b> should "
+         "show <b>+</b> (brighter); if it shows −, tick <b>Reverse direction</b> below. Pins: CLK=GPIO");
   h += KNOB_PIN_CLK;
   h += F(", DT=GPIO");
   h += KNOB_PIN_DT;
@@ -393,7 +396,8 @@ static void sendKnobPage() {
          "<footer><a class=\"btn\" href=\"/\">&larr; Back to lights</a></footer>"
          "<script>async function k(){try{const j=await (await fetch('/api/knob')).json();"
          "document.getElementById('kt').textContent=j.target;"
-         "document.getElementById('ki').textContent=j.last}catch(e){}}k();g();setInterval(k,500)</script>"
+         "document.getElementById('ki').textContent=j.last;"
+         "document.getElementById('kr').textContent=j.rejected}catch(e){}}k();g();setInterval(k,500)</script>"
          "</main></body></html>");
   g_server.send(200, "text/html", h);
 }
@@ -431,9 +435,123 @@ static void handleKnobState() {
   d["target"] = knobTargetLabel();
   d["last"] = g_knobLastInput;
   d["count"] = (int32_t)g_knobDetents;
+  d["rejected"] = (uint32_t)g_knobRejected;
   String s;
   serializeJson(d, s);
   g_server.send(200, "application/json", s);
+}
+
+// ------------------------------------------------------------------ firmware update page
+
+static bool g_uploadOk = false;
+
+static void sendUpdatePage() {
+  String h = pageHead("Firmware Update");
+  h.reserve(4000);
+  h += F("<h1>Firmware update</h1><div class=\"card\">Running <b>");
+  h += FW_VERSION;
+  h += F("</b> (");
+  h += FW_ENV;
+  h += F(")<br>Latest on GitHub: <b>");
+  h += g_otaLatest.length() ? htmlEscape(g_otaLatest) : String("?");
+  h += F("</b><br><span class=\"hint\">");
+  h += htmlEscape(g_otaStatus);
+  h += F("</span><form method=\"post\" action=\"/update/check\"><button type=\"submit\" "
+         "style=\"width:100%;margin-top:12px\">Check for updates</button></form>");
+  if (otaUpdateAvailable()) {
+    h += F("<form method=\"post\" action=\"/update/install\"><button class=\"primary\" type=\"submit\">"
+           "Install ");
+    h += htmlEscape(g_otaLatest);
+    h += F(" now</button></form>");
+  }
+  h += F("</div><div class=\"card\"><form method=\"post\" action=\"/update/auto\">"
+         "<label style=\"color:inherit\"><input type=\"checkbox\" name=\"auto\" value=\"1\" "
+         "onchange=\"this.form.submit()\"");
+  if (g_otaAuto) h += F(" checked");
+  h += F("> Install updates automatically</label></form><p class=\"hint\">Checks GitHub once a day. "
+         "Installs when the knob and remote haven't been used for 5 minutes, then restarts (about 30 s; "
+         "the lights stay as they are). If a new version fails to start, it goes back to the old one "
+         "by itself.</p></div><div class=\"card\"><b>Upload a file</b><form method=\"post\" "
+         "action=\"/update/upload\" enctype=\"multipart/form-data\" onsubmit=\"this.querySelector("
+         "'button').textContent='Uploading… keep this page open'\"><input type=\"file\" name=\"fw\" "
+         "accept=\".bin\" required style=\"margin-top:10px;width:100%\"><button class=\"primary\" "
+         "type=\"submit\">Upload &amp; install</button></form><p class=\"hint\">Use <code>firmware-");
+  h += FW_ENV;
+  h += F(".bin</code> from a GitHub release, or <code>.pio/build/");
+  h += FW_ENV;
+  h += F("/firmware.bin</code> from PlatformIO.</p></div><footer><a class=\"btn\" href=\"/\">&larr; "
+         "Back to lights</a><a class=\"btn\" href=\"/setup\">Settings</a></footer></main></body></html>");
+  g_server.send(200, "text/html", h);
+}
+
+static void sendRestartingPage(const char* title, const char* text) {
+  String h = pageHead(title);
+  h += F("<h1>");
+  h += title;
+  h += F("</h1><div class=\"card\">");
+  h += text;
+  h += F("</div><script>setTimeout(()=>location='/update',60000)</script></main></body></html>");
+  g_server.send(200, "text/html", h);
+}
+
+static void setupUpdateRoutes() {
+  g_server.on("/update", HTTP_GET, sendUpdatePage);
+  g_server.on("/update/check", HTTP_POST, [] {
+    otaCheck();
+    g_server.sendHeader("Location", "/update");
+    g_server.send(303, "text/plain", "");
+  });
+  g_server.on("/update/install", HTTP_POST, [] {
+    g_otaInstallNow = true;
+    sendRestartingPage("Installing…", "Downloading and installing the update. The ESP32 restarts by "
+                                      "itself; this page reloads in a minute.");
+  });
+  g_server.on("/update/auto", HTTP_POST, [] {
+    g_otaAuto = g_server.hasArg("auto");
+    otaSaveSettings();
+    g_server.sendHeader("Location", "/update");
+    g_server.send(303, "text/plain", "");
+  });
+  g_server.on(
+      "/update/upload", HTTP_POST,
+      [] {
+        if (g_uploadOk) {
+          sendRestartingPage("Installed", "Restarting with the new firmware. This page reloads in a minute.");
+          g_rebootAt = millis() + 1000;
+        } else {
+          String msg = String("Install failed: ") + Update.errorString() +
+                       ". Is it the right file for this board (firmware-" FW_ENV ".bin)?";
+          String h = pageHead("Install failed");
+          h += "<h1>Install failed</h1><div class=\"msg\">" + htmlEscape(msg) +
+               "</div><footer><a class=\"btn\" href=\"/update\">Back</a></footer></main></body></html>";
+          g_server.send(500, "text/html", h);
+        }
+      },
+      [] {
+        HTTPUpload& u = g_server.upload();
+        if (u.status == UPLOAD_FILE_START) {
+          g_uploadOk = false;
+          Serial.printf("[ota] upload %s\n", u.filename.c_str());
+          Update.begin(UPDATE_SIZE_UNKNOWN);
+        } else if (u.status == UPLOAD_FILE_WRITE) {
+          esp_task_wdt_reset();
+          if (Update.isRunning()) Update.write(u.buf, u.currentSize);
+        } else if (u.status == UPLOAD_FILE_END) {
+          g_uploadOk = Update.isRunning() && Update.end(true);
+          Serial.printf("[ota] upload %s\n", g_uploadOk ? "installed" : Update.errorString());
+        } else if (u.status == UPLOAD_FILE_ABORTED) {
+          Update.abort();
+        }
+      });
+}
+
+// When the knob or remote was last used (0 = not since boot), so updates wait for a quiet moment.
+static uint32_t lastUserInputMs() {
+  uint32_t t = g_knobLastUseMs;
+#if HAS_ZIGBEE_REMOTE
+  if (g_remoteLastUseMs && (!t || (int32_t)(g_remoteLastUseMs - t) > 0)) t = g_remoteLastUseMs;
+#endif
+  return t;
 }
 
 // ------------------------------------------------------------------ remote settings page
@@ -588,6 +706,9 @@ static void factoryReset() {
   g_prefs.begin("knob", false);
   g_prefs.clear();
   g_prefs.end();
+  g_prefs.begin("ota", false);
+  g_prefs.clear();
+  g_prefs.end();
 #if HAS_ZIGBEE_REMOTE
   g_prefs.begin("remote", false);
   g_prefs.clear();
@@ -624,6 +745,7 @@ static void setupRoutes() {
   g_server.on("/knob", HTTP_GET, sendKnobPage);
   g_server.on("/knob", HTTP_POST, handleKnobSave);
   g_server.on("/api/knob", HTTP_GET, handleKnobState);
+  setupUpdateRoutes();
 #if HAS_ZIGBEE_REMOTE
   g_server.on("/remote", HTTP_GET, sendRemotePage);
   g_server.on("/remote", HTTP_POST, handleRemoteSave);
@@ -823,6 +945,7 @@ void setup() {
   pinMode(BOOT_BTN, INPUT_PULLUP);
   g_safeMode = checkCrashLoop();
   loadSettings();
+  otaBegin(lastUserInputMs);
   if (!g_safeMode) knobBegin();
 
   if (g_safeMode) {
@@ -858,6 +981,7 @@ void setup() {
 void loop() {
   failsafeLoop();
   g_server.handleClient();
+  otaLoop(!g_portal && WiFi.status() == WL_CONNECTED);
 
   if (g_portal) {
     g_dns.processNextRequest();

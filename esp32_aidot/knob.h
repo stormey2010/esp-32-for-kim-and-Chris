@@ -134,6 +134,10 @@ static volatile int32_t g_knobDetents = 0;     // raw counter, for the live disp
 static volatile uint8_t g_encState = 3;
 static volatile int8_t g_encAcc = 0;
 static volatile int64_t g_lastDetentUs = 0;
+static volatile int8_t g_lastDir = 0;
+static volatile int64_t g_btnDownSinceUs = 0;  // button held since; 0 = not held
+static volatile int64_t g_btnUpAtUs = 0;       // when it was last let go
+static volatile uint32_t g_knobRejected = 0;    // steps thrown away as noise (shown on Knob page)
 static QueueHandle_t g_knobQueue = nullptr;
 
 // Step size from the time between clicks: >=150 ms -> slowStep, <=30 ms -> fastStep.
@@ -159,9 +163,23 @@ static void IRAM_ATTR knobEncoderIsr() {
       if (g_knob.reverse) dir = -dir;
       const int64_t now = esp_timer_get_time();
       const int64_t dtMs = (now - g_lastDetentUs) / 1000;
-      g_lastDetentUs = now;
-      g_knobPendingPct += dir * knobStepFor(dtMs);
-      g_knobDetents += dir;
+      // Noise filters, so the light never moves on its own:
+      //  - a step the other way within 60 ms of the last one is contact bounce while spinning
+      //    (a real change of direction takes a hand longer than that)
+      //  - pressing the knob often rocks the shaft by a click, so ignore turns while the button
+      //    is held (unless it has been "held" for over 2 s, e.g. a stuck or unwired switch)
+      const int64_t heldUs = g_btnDownSinceUs ? now - g_btnDownSinceUs : 0;
+      const bool bounce = g_lastDir && dir != g_lastDir && dtMs < 60;
+      const bool pressing = (heldUs > 0 && heldUs < 2000000) ||
+                            (g_btnUpAtUs && now - g_btnUpAtUs < 100000);  // just let go
+      if (bounce || pressing) {
+        g_knobRejected = g_knobRejected + 1;
+      } else {
+        g_lastDetentUs = now;
+        g_lastDir = dir;
+        g_knobPendingPct += dir * knobStepFor(dtMs);
+        g_knobDetents += dir;
+      }
     }
   }
   portEXIT_CRITICAL_ISR(&g_knobMux);
@@ -180,10 +198,23 @@ static void knobButtonTask(void*) {
     if (raw != lastRaw) {
       lastRaw = raw;
       changedAt = now;
+      // Tell the encoder about the press straight away (before debouncing finishes), and
+      // forget it again if it was only a blip.
+      portENTER_CRITICAL(&g_knobMux);
+      if (raw && !stable && !g_btnDownSinceUs) g_btnDownSinceUs = esp_timer_get_time();
+      if (!raw && !stable) g_btnDownSinceUs = 0;
+      portEXIT_CRITICAL(&g_knobMux);
     }
     // Debounce: the contact must stay put for 30 ms before it counts as a press/release.
     if (raw != stable && now - changedAt >= 30) {
       stable = raw;
+      portENTER_CRITICAL(&g_knobMux);
+      if (stable && !g_btnDownSinceUs) g_btnDownSinceUs = esp_timer_get_time() - 30000;
+      if (!stable) {
+        g_btnDownSinceUs = 0;
+        g_btnUpAtUs = esp_timer_get_time();
+      }
+      portEXIT_CRITICAL(&g_knobMux);
       if (stable) {  // ---- pressed
         pressedAt = now;
         holdFired = false;

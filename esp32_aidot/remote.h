@@ -52,6 +52,7 @@ struct RemoteDevice {
 static RemoteDevice g_remoteDevs[REMOTE_MAX_DEVICES];
 static int g_remoteDevCount = 0;
 static String g_remoteLastInput = "nothing yet";
+static uint32_t g_remoteLastUseMs = 0;
 
 static void remoteDefaults() {
   for (auto& b : g_remote)
@@ -233,6 +234,7 @@ static void remoteLoop() {
         g_remoteLastInput = "button " + String(e.button) + " (not used)";
         continue;
       }
+      g_remoteLastUseMs = millis();
       const RemoteSlot& s = g_remote[e.button - 1][e.press];
       g_remoteLastInput = String(REMOTE_BUTTON_NAMES[e.button - 1]) + ", " +
                           REMOTE_PRESS_NAMES[e.press] + " → " + s.action + " (" +

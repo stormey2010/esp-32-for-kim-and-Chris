@@ -53,6 +53,18 @@ struct Bulb {
   uint32_t nextConnectMs = 0;
   uint32_t retryDelayMs = 5000;
   std::vector<uint8_t> rx;
+
+  // Delivery check. Every command is remembered and confirmed by asking the bulb for its state
+  // afterwards; if the bulb didn't take it, it's sent again. A command for a bulb that's offline
+  // (or whose connection just broke) is sent as soon as it's back, if that's within 10 s.
+  int8_t wantOn = -1;   // -1 = nothing to deliver
+  int8_t wantDim = -1;  // -1 = brightness not part of the command
+  uint32_t wantSince = 0, checkAt = 0, askedAt = 0;
+  bool asked = false;
+  uint8_t resends = 0;
+  bool repOn = false;  // last state the bulb itself reported
+  int repDim = 0;
+  uint32_t reportMs = 0;
 };
 
 static Bulb g_bulbs[MAX_BULBS];
@@ -209,8 +221,9 @@ static void bulbHandleMessage(Bulb& b, const char* json, size_t len) {
   if (asc) b.asc = asc;
   JsonVariant attr = p["attr"];
   if (attr.is<JsonObject>()) {
-    if (!attr["OnOff"].isNull()) b.on = attr["OnOff"].as<int>() != 0;
-    if (!attr["Dimming"].isNull()) b.dim = constrain(attr["Dimming"].as<int>(), 0, 100);
+    if (!attr["OnOff"].isNull()) b.on = b.repOn = attr["OnOff"].as<int>() != 0;
+    if (!attr["Dimming"].isNull()) b.dim = b.repDim = constrain(attr["Dimming"].as<int>(), 0, 100);
+    if (!attr["OnOff"].isNull() || !attr["Dimming"].isNull()) b.reportMs = millis() | 1;
   }
 }
 
@@ -296,20 +309,66 @@ static void bulbConnect(Bulb& b) {
 
 // ---------------------------------------------------------------- public API
 
-// onOff: -1 = leave alone, 0 = off, 1 = on. dim: -1 = leave alone, else 1..100.
-// Like python-aidot, changing brightness on a light that is off also turns it on.
-static bool bulbSet(Bulb& b, int onOff, int dim) {
-  if (!b.online) return false;
+// Send the remembered command (b.wantOn / b.wantDim) and schedule its delivery check.
+static bool bulbSendWant(Bulb& b) {
   JsonDocument attr;
   JsonObject o = attr.to<JsonObject>();
-  if (dim >= 0) o["Dimming"] = constrain(dim, 1, 100);
-  if (onOff >= 0) o["OnOff"] = onOff ? 1 : 0;
-  else if (!b.on) o["OnOff"] = 1;
+  if (b.wantDim >= 0) o["Dimming"] = (int)b.wantDim;
+  o["OnOff"] = (int)b.wantOn;
   if (!bulbSendAction(b, "setDevAttrReq", attr)) return false;
-
-  b.on = onOff >= 0 ? onOff != 0 : true;
-  if (dim >= 0) b.dim = constrain(dim, 1, 100);
+  b.on = b.wantOn;
+  if (b.wantDim >= 0) b.dim = b.wantDim;
+  b.checkAt = (millis() + 1500) | 1;
+  b.asked = false;
   return true;
+}
+
+// onOff: -1 = leave alone, 0 = off, 1 = on. dim: -1 = leave alone, else 1..100.
+// Like python-aidot, changing brightness on a light that is off also turns it on.
+// Returns false if the bulb is offline right now (the command is still sent if it comes back
+// within 10 s).
+static bool bulbSet(Bulb& b, int onOff, int dim) {
+  if (onOff < 0 && dim < 0) return false;
+  b.wantOn = onOff >= 0 ? (onOff ? 1 : 0) : 1;
+  b.wantDim = dim >= 0 ? constrain(dim, 1, 100) : -1;
+  b.wantSince = millis();
+  b.resends = 0;
+  b.checkAt = 0;
+  if (!b.online) return false;
+  return bulbSendWant(b);
+}
+
+// Called for each online bulb from bulbsLoop(): deliver late commands and check delivered ones.
+static void bulbDeliveryLoop(Bulb& b, uint32_t now) {
+  if (b.wantOn < 0) return;
+  if (!b.checkAt) {  // never sent (bulb was offline or the send failed)
+    if (now - b.wantSince < 10000) {
+      Serial.printf("[%s] sending the command it missed\n", b.cfg.name.c_str());
+      bulbSendWant(b);
+    } else {
+      b.wantOn = -1;  // too old: the moment has passed
+    }
+    return;
+  }
+  if ((int32_t)(now - b.checkAt) < 0) return;
+  if (!b.asked) {  // ask the bulb what it's actually doing
+    b.asked = true;
+    b.askedAt = now;
+    b.checkAt = (now + 1200) | 1;
+    bulbRequestState(b);
+    return;
+  }
+  const bool fresh = b.reportMs && (int32_t)(b.reportMs - b.askedAt) >= 0;
+  const bool match = b.repOn == (b.wantOn == 1) &&
+                     (b.wantDim < 0 || !b.wantOn || abs(b.repDim - b.wantDim) <= 1);
+  if (!fresh || match || b.resends >= 2) {  // confirmed, can't tell, or tried enough
+    b.wantOn = -1;
+    return;
+  }
+  b.resends++;
+  Serial.printf("[%s] didn't take the command (is %s %d%%), sending again\n", b.cfg.name.c_str(),
+                b.repOn ? "on" : "off", b.repDim);
+  bulbSendWant(b);
 }
 
 static void bulbsDisconnectAll() {
@@ -343,6 +402,7 @@ static void bulbsLoop() {
                          "\"srcAddr\":\"123456\",\"payload\":{}}", 2);
         }
       }
+      if (b.online) bulbDeliveryLoop(b, now);
     } else if (!triedConnect && b.hasIp && WiFi.isConnected() &&
                (int32_t)(now - b.nextConnectMs) >= 0) {
       triedConnect = true;

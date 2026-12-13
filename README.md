@@ -1,57 +1,99 @@
 # ESP32 AiDot Light Controller (Kim & Chris)
 
+A small box with a **knob** (and, on the C6 version, a **wireless 3-button remote**) that controls **Linkind / AiDot** smart bulbs: on/off and brightness. It also has a simple web page you can open on any phone or PC in the house. It doesn't need Home Assistant, a hub, or the AiDot cloud for day-to-day use.
+
 **One codebase, two versions:**
 
 | Version | Board | PlatformIO env | What it does |
 |---|---|---|---|
-| **Classic** | ESP32 dev board (ESP32-WROOM) | `esp32dev` | Exactly the same as [esp32-for-emily](https://github.com/stormey2010/esp32-for-emily): web page + rotary knob. |
-| **Zigbee remote** | [Seeed XIAO ESP32C6](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) | `xiao-esp32c6` | Everything above, **plus** the [MOES 3-button Zigbee scene remote](https://moeshouse.com/products/moes-zigbee-wireless-scene-switch-3-gang-9-actions-magnetic-remote) (Tuya TS0043). No hub, no Home Assistant: the C6 talks Zigbee to the remote directly. |
+| **Classic** | ESP32 dev board (ESP32-WROOM) | `esp32dev` | Same as [esp32-for-emily](https://github.com/stormey2010/esp32-for-emily): web page + rotary knob. |
+| **Zigbee remote** | [Seeed XIAO ESP32C6](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) | `xiao-esp32c6` | Everything above, **plus** the [MOES 3-button Zigbee scene remote](https://moeshouse.com/products/moes-zigbee-wireless-scene-switch-3-gang-9-actions-magnetic-remote) (Tuya TS0043). The C6 talks Zigbee to the remote directly, so no hub is needed. |
 
-A tiny standalone ESP32 firmware that controls **AiDot** Wi-Fi bulbs (on/off + brightness) from a simple web page. It's a stripped-down C++ port of Home Assistant's [`aidot` integration](https://github.com/home-assistant/core/tree/dev/homeassistant/components/aidot) and the [`python-aidot`](https://pypi.org/project/python-aidot/) library it uses. You don't need Home Assistant.
-
-- **Setup:** join the ESP32's Wi-Fi, then type in your Wi-Fi details and your AiDot app login.
-- **Control:** use the web page on your home network: on/off, a brightness slider per bulb, and All on / All off.
-- **Knob:** an optional rotary encoder (KY-040 style). Turn it for brightness (slow turns make fine steps, fast spins make big jumps), click it to toggle, and set what a double click or hold does.
-- **Zigbee remote (C6 version):** 3 buttons × single / double / hold = 9 actions, set on the **Remote** page. Out of the box: **top** button = all bulbs on at 100% / off, **middle** = bulb 1 on at 100% / off, **bottom** = bulb 2 on at 100% / off.
-- **Local:** the AiDot cloud is used once to download each bulb's key. After that the ESP32 talks to the bulbs directly over your LAN, encrypted, so it keeps working even if the AiDot cloud is down.
-
-Colour, colour temperature and effects are left out on purpose to keep it simple.
-
-### Linkind Matter A19 bulbs
-
-The Matter versions of the Linkind A19 work the same way as the older Wi-Fi-only ones. A few things to know:
-
-- **They still need Wi-Fi.** Linkind/AiDot Matter bulbs use *Matter over Wi-Fi*, not Thread, so they join your 2.4 GHz Wi-Fi either way. Matter wouldn't remove the need for Wi-Fi.
-- **Add them in the AiDot app** (you can still share them to Google / Apple / Alexa with Matter afterwards). The ESP32 gets each bulb's key from your AiDot account. A bulb that was only ever set up through Google Home or Apple Home with a Matter code isn't in the AiDot account, so the ESP32 can't see it.
-- The ESP32 controls them with AiDot's local LAN protocol, the same as the AiDot app does on your Wi-Fi. If a Matter bulb ever shows **Offline** while the others work, open an issue with the serial monitor output.
+**Contents**
+1. [Shopping list](#1-shopping-list)
+2. [Before you start](#2-before-you-start)
+3. [Wiring](#3-wiring)
+4. [Flash the firmware](#4-flash-the-firmware)
+5. [First-time setup](#5-first-time-setup)
+6. [Pair the remote (C6 version)](#6-pair-the-remote-c6-version)
+7. [Everyday use (cheat sheet)](#7-everyday-use-cheat-sheet)
+8. [Web pages and settings](#8-web-pages-and-settings)
+9. [Firmware updates](#9-firmware-updates)
+10. [Troubleshooting](#10-troubleshooting)
+11. [Technical details](#11-technical-details)
 
 ---
 
-## 1. Flash it
+## 1. Shopping list
 
-**VS Code + PlatformIO** (recommended)
-1. Install the *PlatformIO IDE* extension.
-2. Open this folder, plug in the ESP32, and click **→ Upload** in the bottom status bar.
-   - Default board is `esp32dev` (the classic version).
-   - **XIAO ESP32C6 (Zigbee remote version):** pick the **`env:xiao-esp32c6`** environment (bottom status bar, or the PlatformIO sidebar), then Upload. The first build downloads the ESP32-C6 toolchain, which takes a few minutes. If the upload doesn't start, hold the XIAO's **B** (BOOT) button while plugging in USB, then upload again.
-3. **Serial Monitor** (plug icon, 115200 baud) shows what's happening, including the IP address.
-
-**Arduino IDE**
-1. Install the *esp32* board package **3.x** (Boards Manager) and the **ArduinoJson** library (v7).
-2. Open `esp32_aidot/esp32_aidot.ino`, pick your board, then Upload.
-3. **XIAO ESP32C6:** board **XIAO_ESP32C6**, then in the *Tools* menu set **Zigbee mode → "Zigbee ZCZR (coordinator/router)"**. The firmware is too big for the IDE's built-in Zigbee partition schemes, so copy `partitions_zigbee.csv` into the `esp32_aidot` folder and rename it to **`partitions.csv`** (the IDE then uses it automatically). The remote code only switches on when Zigbee mode is ZCZR. PlatformIO is easier: it does all of this for you.
-
-## 2. Wire the rotary knob (optional)
-
-Your knob has 5 pins: **CLK, DT, SW, +, GND**. Connect them like this:
-
-| Knob pin | ESP32 dev board (ESP32-WROOM "esp32dev") | **Seeed XIAO ESP32C6** | other S3 / C3 boards |
+| Part | Classic version | C6 + remote version | Notes |
 |---|---|---|---|
-| **CLK** | **GPIO 32** (labelled `D32` / `32`) | **D0** (GPIO 0) | GPIO 4 |
-| **DT** | **GPIO 33** (`D33` / `33`) | **D1** (GPIO 1) | GPIO 5 |
-| **SW** (push button) | **GPIO 25** (`D25` / `25`) | **D2** (GPIO 2) | GPIO 6 |
-| **+** | **3V3** (3.3 V pin) | **3V3** | 3V3 |
-| **GND** | **GND** | **GND** | GND |
+| Board | ESP32 dev board, ESP32-WROOM-32 (30- or 38-pin "ESP32 DevKit") | **Seeed Studio XIAO ESP32C6** | The XIAO comes with its pin headers **loose** (they need soldering). Buy the **"Pre-Soldered"** option if you don't want to solder. |
+| Knob | KY-040 rotary encoder module (5 pins: CLK, DT, SW, +, GND) | same | Usually sold in packs. Any 5-pin "KY-040" works. |
+| Wires | 5 × female-to-female Dupont jumper wires | same | If the board has no pins soldered, solder the wires on directly. |
+| USB cable | Micro-USB or USB-C (depends on the board) | USB-C | It must be a **data** cable. Many cheap "charging only" cables won't work for flashing. |
+| Power | Any USB phone charger (5 V, 1 A or more) | same | After setup the box only needs power, not a computer. |
+| Remote | – | MOES Zigbee Wireless Scene Switch, 3-gang (TS0043) | Runs on a coin battery and comes with one installed. |
+| Bulbs | Linkind / AiDot Wi-Fi bulbs (A19 Wi-Fi or A19 **Matter**) | same | Up to 12 bulbs. |
+| Optional | A small plastic box / 3D-printed case and a knob cap | same | Avoid metal boxes; they block Wi-Fi and Zigbee. |
+
+## 2. Before you start
+
+Have these ready:
+
+- [ ] **All bulbs set up in the AiDot app** and working there. This matters for the Matter bulbs too: add them in the **AiDot app**. You can share them to Google / Apple / Alexa afterwards. A bulb that was only ever added through Google Home or Apple Home with its Matter code isn't in the AiDot account, so the ESP32 can't find it.
+- [ ] Your **AiDot app email and password**, and the **country** you picked in the AiDot app.
+- [ ] Your home **Wi-Fi name and password**. It must be a **2.4 GHz** network (the ESP32 can't use 5 GHz). Most routers broadcast both under one name, which is fine.
+- [ ] A computer (Windows, Mac or Linux) for the first flash. After that, updates happen over Wi-Fi.
+
+> **About the Matter bulbs:** Linkind's Matter A19 bulbs use *Matter over Wi-Fi*, so they're on your Wi-Fi like the older ones. The ESP32 controls both kinds the same way, over your home network, using AiDot's local protocol. The AiDot cloud is only used once, to fetch each bulb's key.
+
+## 3. Wiring
+
+The knob has 5 pins, labelled **CLK, DT, SW, +, GND** (some boards say **VCC** instead of **+**). You only need 5 wires: **3 signal wires and 2 power wires**.
+
+> ⚠️ **Connect `+` to the 3V3 (3.3 V) pin, never to 5V or VIN.** The knob's resistors pull its pins up to whatever `+` is connected to, and 5 V on these pins can damage the ESP32.
+
+> ⚠️ Wire everything **with the USB unplugged.** Double-check, then plug in.
+
+### C6 + remote version: Seeed XIAO ESP32C6
+
+Hold the XIAO with the **USB-C port at the top** and the metal shield (the side with the label) facing you. The pin labels are tiny, so go by position using the layout below.
+
+```
+                 ┌───[ USB-C ]───┐
+   knob CLK ──── │ D0         5V │
+   knob DT  ──── │ D1        GND │ ──── knob GND
+   knob SW  ──── │ D2        3V3 │ ──── knob +
+                 │ D3        D10 │
+                 │ D4         D9 │
+                 │ D5         D8 │
+                 │ D6         D7 │
+                 └───────────────┘
+                (front, USB at top)
+```
+
+| Knob pin | XIAO pin | Where |
+|---|---|---|
+| **CLK** | **D0** | left side, 1st pin from the top |
+| **DT** | **D1** | left side, 2nd pin |
+| **SW** | **D2** | left side, 3rd pin |
+| **+** | **3V3** | right side, 3rd pin |
+| **GND** | **GND** | right side, 2nd pin |
+
+- Leave **5V** (right side, top pin) empty.
+- The two small buttons on the XIAO are **B** = BOOT and **R** = RESET.
+- The XIAO's antenna is built in. Don't wrap the board in foil or put it in a metal box. If the remote's range is poor, a 2.4 GHz U.FL antenna can be clipped on (this needs a small code change to switch to it).
+
+### Classic version: ESP32 dev board (ESP32-WROOM)
+
+| Knob pin | ESP32 pin | Label on most boards |
+|---|---|---|
+| **CLK** | **GPIO 32** | `D32` or `32` or `P32` |
+| **DT** | **GPIO 33** | `D33` or `33` |
+| **SW** | **GPIO 25** | `D25` or `25` |
+| **+** | **3V3** | `3V3` or `3.3V` |
+| **GND** | **GND** | `GND` (any of them) |
 
 ```
   Knob            ESP32 dev board
@@ -63,151 +105,261 @@ Your knob has 5 pins: **CLK, DT, SW, +, GND**. Connect them like this:
   GND  ─────────  GND
 ```
 
-```
-  Knob            XIAO ESP32C6 (USB-C at the top)
-  ─────           ───────────────────────────────
-  CLK  ─────────  D0   (left side, 1st pin)
-  DT   ─────────  D1   (left side, 2nd pin)
-  SW   ─────────  D2   (left side, 3rd pin)
-  +    ─────────  3V3  (right side, 3rd pin)
-  GND  ─────────  GND  (right side, 2nd pin)
-```
+On almost every ESP32 dev board, **32, 33 and 25 sit next to each other** on one side, in that order. On the 38-pin boards, 3V3 is on that same side at the end. **Go by the labels printed next to the pins**, because boards differ.
 
-- Connect **+ to 3V3, not 5V or VIN**. The knob's pull-up resistors connect to `+`, so 5 V there would put 5 V on the ESP32's pins.
-- These pins were picked because they're safe on every common dev board: they aren't boot or flash pins, and they have internal pull-ups.
-- **Different pins:** edit `KNOB_DEFAULT_CLK` / `DT` / `SW` at the top of `esp32_aidot/knob.h`. Or, in PlatformIO, add `build_flags = -DKNOB_PIN_CLK=26 -DKNOB_PIN_DT=27 -DKNOB_PIN_SW=14` to `platformio.ini`. On the classic ESP32, avoid GPIO 0, 2, 5, 12, 15 and 6–11 (boot and flash pins). Avoid 34–39 for SW, because those pins have no pull-ups.
-- **Test the wiring:** `tools/knob_test` is a small test program. Flash it with `python -m platformio run -d tools/knob_test -t upload` (XIAO: add `-e xiao-esp32c6`), open the serial monitor (`python -m platformio device monitor -b 115200`), and it walks you through turning, clicking and holding, printing the brightness % as you go. Re-flash the main firmware afterwards; your settings are kept.
-- **Check the wiring:** open the **Knob** page (below). Its *Live* box shows each turn and click as it happens. If turning right makes the light dimmer, tick **Reverse direction**.
+### Other boards / different pins
 
-## 3. Set it up (first boot)
+- ESP32-S3 / ESP32-C3 dev boards: CLK = GPIO 4, DT = GPIO 5, SW = GPIO 6, + = 3V3, GND = GND.
+- To use other pins, edit `KNOB_DEFAULT_CLK` / `DT` / `SW` at the top of `esp32_aidot/knob.h`. Or, in PlatformIO, add `build_flags = -DKNOB_PIN_CLK=26 -DKNOB_PIN_DT=27 -DKNOB_PIN_SW=14` to that board's section of `platformio.ini`.
+  - Classic ESP32: avoid GPIO 0, 2, 5, 12, 15 and 6–11 (boot and flash pins). Avoid 34–39 for SW, because those pins have no pull-up.
+  - XIAO ESP32C6: avoid GPIO 3 and 14, which control the antenna.
 
-1. On your phone or PC, join the Wi-Fi network **`ESP32`** (no password).
-2. A setup page should pop up. If it doesn't, browse to **`http://192.168.4.1/`**.
+### Test the wiring
+
+There are two ways:
+
+1. **Easiest:** after setup (section 5), open the **Knob** page. Its **Live** box shows every turn and click as it happens. Turning **clockwise** should show **+** (brighter). If it shows −, tick **Reverse direction** and Save.
+2. **Before setup:** `tools/knob_test` is a small test program that walks you through turning, clicking and holding, using the serial monitor.
+   - Flash it: `pio run -d tools/knob_test -t upload` (XIAO: `pio run -d tools/knob_test -e xiao-esp32c6 -t upload`).
+   - Watch it: `pio device monitor -b 115200`.
+   - Re-flash the main firmware afterwards. Your settings are kept.
+
+## 4. Flash the firmware
+
+You only do this once over USB. After that, updates install over Wi-Fi.
+
+### Option A: VS Code + PlatformIO (recommended)
+
+1. Install [**VS Code**](https://code.visualstudio.com/), then the **PlatformIO IDE** extension (Extensions panel, search "PlatformIO"). Restart VS Code when it asks.
+2. Download this repo: the green **Code** button → **Download ZIP**. Unzip it, then in VS Code use **File → Open Folder** and pick the unzipped folder.
+3. Pick the version: click the environment name in the **bottom status bar** (it says `env:esp32dev` by default), then choose:
+   - **`env:esp32dev`** for the classic ESP32 board, or
+   - **`env:xiao-esp32c6`** for the XIAO ESP32C6.
+4. Plug the board into the computer with the USB cable.
+5. Click **→ (Upload)** in the bottom status bar. The first build downloads the tools and takes a few minutes. Later builds take seconds.
+6. Click the **plug icon (Serial Monitor)** to watch it start up. It prints the IP address once it's on Wi-Fi.
+
+**If the upload fails** ("No serial port", "Failed to connect"):
+- Try a different USB cable (it must be a data cable) or a different USB port.
+- **XIAO:** unplug it, **hold the B button**, plug it back in, release B, then click Upload again.
+- **Classic ESP32:** hold the **BOOT** button while the upload says "Connecting…".
+- Windows, classic ESP32 only: you may need the USB driver for the chip next to the USB port. That's **CP210x** ([Silicon Labs](https://www.silabs.com/developer-tools/usb-to-uart-bridge-vcp-drivers)) or **CH340** ([WCH](https://www.wch-ic.com/downloads/CH341SER_EXE.html)). The XIAO doesn't need a driver.
+
+### Option B: Arduino IDE
+
+1. In the Boards Manager, install **esp32 by Espressif Systems**, version **3.x or newer**. Then install the **ArduinoJson** library (v7) from the Library Manager.
+2. Open `esp32_aidot/esp32_aidot.ino`.
+3. Classic: board **ESP32 Dev Module**, Partition Scheme **Minimal SPIFFS (1.9MB APP with OTA)**, then Upload.
+4. XIAO ESP32C6: board **XIAO_ESP32C6**, then **Tools → Zigbee mode → "Zigbee ZCZR (coordinator/router)"**. The firmware is too big for the IDE's built-in Zigbee partition schemes, so copy `partitions_zigbee.csv` into the `esp32_aidot` folder and rename it **`partitions.csv`**. The IDE picks it up automatically. Then Upload. (The remote code only switches on when Zigbee mode is ZCZR.)
+
+### Option C: no tools, just the file (after a release exists)
+
+On the [Releases page](../../releases), download `firmware-<your board>.bin`. A browser flasher such as [ESP Web Tools](https://esphome.github.io/esp-web-tools/) or Espressif's [esptool-js](https://espressif.github.io/esptool-js/) can install it at address **0x10000**. But the board needs the right partition table first, so for the very first flash use Option A.
+
+## 5. First-time setup
+
+1. Plug the ESP32 into USB power. On first start it makes its own Wi-Fi network called **`ESP32`** (no password).
+2. On your phone or PC, join the **`ESP32`** Wi-Fi network. A setup page should pop up. If it doesn't, open **`http://192.168.4.1/`**.
 3. Fill in:
-   - your home **Wi-Fi name and password** (must be **2.4 GHz**; the ESP32 can't use 5 GHz)
-   - your **AiDot app email and password**
-   - your **country** (the same one you chose in the AiDot app)
-4. Press **Save & connect**. The page shows the ESP32's new IP address. Write it down or bookmark it.
+   - your home **Wi-Fi name** (pick it from the list) and **password**
+   - your **AiDot app email** and **password**
+   - your **country** (the same one as in the AiDot app)
+4. Press **Save & connect**. After a few seconds the page shows the ESP32's new address, for example `http://192.168.1.57`. **Write it down or bookmark it.**
+5. Switch your phone or PC back to your normal Wi-Fi and open that address. You should see your bulbs.
 
-## 4. Use it
+> **Tip:** in your router's settings, give the ESP32 a fixed IP (a "DHCP reservation") so the address never changes. `http://aidot.local/` also works on most iPhones, Macs and Windows PCs.
 
-Reconnect your phone or PC to your normal Wi-Fi and open:
+## 6. Pair the remote (C6 version)
 
-```
-http://<ESP32's IP>/
-```
+1. Open the ESP32's page and press **Remote** at the bottom (or go to `http://<ESP32's IP>/remote`).
+2. Press **Pair a remote**. Pairing stays open for 3 minutes. On the very first start it's already open.
+3. On the remote, **hold any button for about 10 seconds** until its light blinks quickly, then let go. Keep the remote within a couple of metres of the ESP32 while pairing.
+4. Within a few seconds the remote appears under **Paired remotes** (for example `_TZ3000_gbm10jnj TS0043`).
+5. Press each button once. The **Live** box shows which button the ESP32 thinks it is. If the top button shows up as "Button 3", just set the actions on the page to match.
 
-For example `http://192.168.1.57/`. It's plain HTTP on **port 80**, so you don't add a port number. To find the IP, look at the setup page after saving, the serial monitor, or your router's device list. `http://aidot.local/` also works on most PCs and iPhones.
+A paired remote stays paired through restarts and power cuts. You only pair it once.
 
-> Tip: give the ESP32 a fixed IP (a "DHCP reservation") in your router so the address never changes.
+## 7. Everyday use (cheat sheet)
 
-- **Knob** (`http://<ESP32's IP>/knob`): the knob's settings page:
-  - **Bulbs this knob controls:** choose **All my bulbs** (the default group, which includes any new bulbs automatically) or **Only these bulbs**, then tick the ones you want. The chosen bulbs act as one group: they turn on, off and dim together.
-  - **Step when turning slowly / spinning fast:** for example, 2% per click when turning slowly, up to 10% per click when spinning fast. The step grows smoothly with speed. Set both the same to get fixed steps.
-  - **Single click / double click / press & hold:** choose an action for each: toggle, full brightness, night light (a dim level you set), switch knob to next bulb, all lights on, all lights off, or do nothing. Defaults: click = toggle, hold = full brightness, double click = do nothing. With double click off, single clicks react instantly; with it on, the ESP32 waits about 0.3 s for a second click.
-  - **Click guard** (default 250 ms): after a click fires, any extra press within this time is ignored, so an accidental double tap or a bouncy switch never toggles twice. Presses while you are turning the knob are ignored too. Every press also has to be held steady for 30 ms to count, which filters out switch bounce.
-  - **Switch knob to next bulb:** each use moves the knob to the next ticked bulb on its own, then back to all of them. The selected bulb blinks so you can see which one it is. After 30 s without use, it goes back to controlling all ticked bulbs.
-- **Re-sync bulbs from AiDot**: press this after adding or removing bulbs in the AiDot app.
-- **Settings**: change your Wi-Fi or AiDot login, or **Erase everything**, which wipes all settings and goes back to the `ESP32` setup Wi-Fi.
+**Knob**
 
-## 5. Pair the Zigbee remote (XIAO ESP32C6 version)
+| Do this | What happens (defaults) |
+|---|---|
+| Turn clockwise | Brighter. Slow turns move in small steps, fast spins in big jumps. Turning up while the lights are off turns them on. |
+| Turn anticlockwise | Dimmer (it stops at 1%, it doesn't switch off) |
+| Click | Toggle on / off |
+| Press and hold | Full brightness (100%) |
+| Double click | Nothing (can be set on the Knob page) |
 
-The C6 runs its own small Zigbee network for the remote, so you don't need a hub, a Zigbee stick or Home Assistant.
+**Remote** (C6 version)
 
-1. Open **`http://<ESP32's IP>/remote`**, or press **Remote** at the bottom of the lights page.
-2. Press **Pair a remote**. Pairing stays open for 3 minutes. (On the very first start it opens by itself.)
-3. On the remote, **hold any button for about 10 seconds** until its LED blinks quickly, then let go. Keep the remote within a couple of metres of the ESP32 while pairing.
-4. Within a few seconds the remote shows under **Paired remotes** (for example `_TZ3000_gbm10jnj TS0043`). Press a button: the **Live** box shows which button and which kind of press it got.
-
-**What the buttons do** (change anything on the Remote page):
-
-| Button | Single press (default) | Double press | Hold |
+| Button | Single press | Double press | Hold |
 |---|---|---|---|
-| **1 (top)** | All bulbs: on at 100% / off | do nothing | do nothing |
-| **2 (middle)** | Bulb 1: on at 100% / off | do nothing | do nothing |
-| **3 (bottom)** | Bulb 2: on at 100% / off | do nothing | do nothing |
+| **Top** | All bulbs: on at 100% / off | nothing | nothing |
+| **Middle** | Bulb 1: on at 100% / off | nothing | nothing |
+| **Bottom** | Bulb 2: on at 100% / off | nothing | nothing |
 
-"Bulb 1" and "Bulb 2" are the first two bulbs on the lights page. On the Remote page you can pick the exact bulb for each press instead, or *All bulbs*, or *Same bulbs as the knob*. The actions you can choose are: toggle on at 100% / off, toggle keeping the brightness, full brightness, night light, brighter +20%, dimmer −20%, on, off, or do nothing. **Back to default buttons** restores the table above.
+"Bulb 1" and "Bulb 2" are the first two bulbs on the lights page. Everything above can be changed on the **Knob** and **Remote** pages.
 
-- If the Live box shows your buttons in a different order (for example the top button says "Button 3"), just set the actions to match.
-- The remote decides by itself whether a press is a single or a double press, so double presses can feel a little slower. A **hold** is reported when you let go.
-- More than one remote can be paired (up to 8). They all use the same button settings.
-- **Forget all remotes** (Remote page) starts a new Zigbee network, so every remote has to pair again. **Erase everything** in Settings and the BOOT-button reset do this too.
-- Range: like any Zigbee device, it works best within ~10 m with few walls in between. The XIAO has a U.FL connector if you ever need an external antenna.
+**Web page:** open the ESP32's address on any phone or PC on your Wi-Fi. It has an on/off button and brightness slider for each bulb, plus **All on** / **All off**.
 
-### If something goes wrong (it fixes itself)
+## 8. Web pages and settings
+
+All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
+
+### Lights (`/`)
+- On/off and brightness for each bulb, All on / All off.
+- **Re-sync bulbs from AiDot**: press this after adding, removing or renaming bulbs in the AiDot app.
+
+### Knob (`/knob`)
+- **Live** box: what the knob controls, the last turn or click, and how many noisy steps it ignored.
+- **Bulbs this knob controls:** **All my bulbs** (new bulbs join automatically) or **Only these bulbs** (tick them). The chosen bulbs act as one group.
+- **Step when turning slowly / spinning fast:** for example, 2% per click when slow, up to 10% per click when spinning. Set both the same for fixed steps.
+- **Turning up while off switches the light on:** on by default.
+- **Reverse direction:** tick this if clockwise makes the lights dimmer.
+- **Encoder type:** leave on *Normal* unless one click of the knob moves two steps.
+- **Single click / double click / press & hold:** toggle, full brightness, night light, switch knob to next bulb, all lights on, all lights off, or nothing. If double click is set to *Do nothing*, single clicks react instantly; otherwise the ESP32 waits ~0.3 s for a second click.
+- **Hold time** (default 600 ms), **Click guard** (default 250 ms: extra presses this soon after a click are ignored), **Night light level** (default 10%).
+- **Switch knob to next bulb:** each use moves the knob to the next ticked bulb on its own, then back to all of them. The selected bulb blinks so you can see which one it is. After 30 s without use it goes back to all.
+
+### Remote (`/remote`, C6 version)
+- Pairing, the list of paired remotes, and the **Live** box.
+- For each button × single / double / hold: an **action** (toggle on at 100% / off, toggle keeping brightness, full brightness, night light, brighter +20%, dimmer −20%, on, off, nothing) and **which bulbs** (all, same as the knob, or one specific bulb).
+- **Back to default buttons**, and **Forget all remotes** (starts a new Zigbee network, so every remote has to pair again).
+
+### Settings (`/setup`)
+- Change the Wi-Fi or AiDot login.
+- **Firmware update** (see below).
+- **Erase everything:** wipes all settings (Wi-Fi, login, bulbs, knob, remotes) and goes back to the `ESP32` setup network.
+
+### How the knob avoids phantom changes
+Cheap knobs can register steps nobody made, so the firmware filters them out:
+- A single backwards step in the middle of a fast spin is ignored (contact bounce).
+- Turns while you're pressing the knob, and for 0.1 s after you let go, are ignored, because pushing it often rocks the shaft by a click.
+- Presses while you're turning are ignored, and the switch has to stay steady for 30 ms to count as a press.
+- Turning is read by an interrupt and the button by its own task, so no input is lost while the ESP32 is busy talking to bulbs.
+
+### Every command is double-checked
+After a knob, remote or web command, the ESP32 asks each bulb what it's actually doing. If a bulb missed it, the command is sent again (up to 2 more times). If a bulb was briefly offline, or its connection dropped right then, the command is delivered when it's back, as long as that's within 10 seconds.
+
+## 9. Firmware updates
+
+After the first USB flash you never need the cable again.
+
+**On the ESP32** (Settings → **Firmware update**, or `/update`):
+- Shows the running version and the newest one on GitHub. **Check for updates** and **Install now** work immediately.
+- **Install updates automatically** (on by default): checks GitHub once a day. It installs only once the knob and remote have been unused for 5 minutes, then restarts (about 30 s; the lights stay as they are).
+- **Upload a file:** install a `.bin` from your browser, for example `.pio/build/xiao-esp32c6/firmware.bin` after building in PlatformIO, or `firmware-<board>.bin` from a release.
+- **Safety net:** a new firmware has to run for 60 seconds before it's kept. If it crashes or restarts before then, the ESP32 goes back to the previous firmware by itself.
+
+**Publishing an update (maintainer):**
+1. Commit and push your changes.
+2. Tag a higher version: `git tag v1.0.1 && git push origin v1.0.1`. Or use GitHub → **Actions** → *Release firmware* → **Run workflow** and type the version.
+3. GitHub Actions builds every board and attaches `firmware-esp32dev.bin`, `firmware-xiao-esp32c6.bin`, `firmware-esp32-s3.bin` and `firmware-esp32-c3.bin` to a new Release. Within a day every ESP32 installs the file for its board.
+
+Firmware flashed over USB from your own computer shows as version **`dev`**. It's never replaced automatically, but **Install now** still works. Versions must look like `v1.2.3`, and devices only move up, never down.
+
+## 10. Troubleshooting
+
+### It fixes these by itself
 
 | Problem | What the ESP32 does |
 |---|---|
-| Can't join your Wi-Fi at boot (router down, password changed) | Brings the **`ESP32`** setup network back so you can fix it. If nobody connects, it retries your Wi-Fi every 3 minutes. |
-| Wi-Fi drops while running | Retries every 15 s. If it's still down after 2 minutes, it restarts, which brings the `ESP32` setup network up (see above). |
+| Can't join Wi-Fi at boot (router down, password changed) | Brings the `ESP32` setup network back so you can fix it. If nobody connects, it retries your Wi-Fi every 3 minutes. |
+| Wi-Fi drops while running | Retries every 15 s. If it's still down after 2 minutes, it restarts (see above). |
 | The program freezes | A watchdog restarts it after 90 s. |
-| It crashes | It restarts automatically. After 3 crashes in a row it starts in **safe mode**: just the `ESP32` setup network, so you can change settings. |
+| It crashes | It restarts. After 3 crashes in a row it starts in **safe mode** (just the `ESP32` setup network). |
 | Memory runs low | It restarts. |
-| AiDot cloud unreachable during setup | It keeps retrying the bulb download, every 5 minutes at first and backing off to once an hour. |
-| A bulb goes offline | It reconnects automatically. |
-| You want to start over | Hold the board's **BOOT** button for 5 seconds, or press **Erase everything** in Settings. Wi-Fi, login, bulbs and knob settings are all wiped and it restarts in setup mode. |
+| AiDot cloud down during setup | It retries the bulb download, every 5 minutes at first and backing off to once an hour. |
+| A bulb goes offline | It reconnects automatically and delivers any command it missed in the last 10 s. |
+| A bad firmware update | It goes back to the previous firmware. |
 
-The board's blue LED is kept off. The red power LED is hard-wired, so it can't be turned off in software.
+### Things to check
 
-### HTTP API (for scripts, buttons, other automations)
+| Symptom | Try this |
+|---|---|
+| Upload fails / no port | See "If the upload fails" in section 4. |
+| No `ESP32` Wi-Fi network appears | It only appears when it has no Wi-Fi settings, or can't join your Wi-Fi. Open the serial monitor to see what it's doing. To start over, hold the board's BOOT button (XIAO: **B**) for **5 seconds** while it's running. |
+| "Wrong AiDot email or password" | Check them in the AiDot app, and make sure the **country** matches. |
+| Bulbs show **Offline** | Is the bulb powered at the wall switch? Is it on the same Wi-Fi as the ESP32 (not a guest network)? Press **Re-sync bulbs from AiDot**. The serial monitor shows `[bulb name]` lines explaining why. |
+| A bulb is missing from the list | Add it in the AiDot app (not only in Google / Apple Home), then press **Re-sync**. Only bulbs in AiDot "homes" you **own** are listed. |
+| Clockwise makes it dimmer | Knob page → tick **Reverse direction** → Save. |
+| Knob does nothing | Check the wiring with the Knob page's Live box. Is **+** on 3V3 and GND on GND? Are CLK and DT swapped? (That only reverses the direction.) |
+| One click moves 2 steps, or it needs 2 clicks per step | Knob page → **Encoder type**: try the other option. |
+| Clicks are ignored | **Click guard** may be too long for you; lower it on the Knob page. |
+| Remote won't pair | Press **Pair a remote** first, then hold a remote button for ~10 s until the light blinks fast. Move it closer. If the battery is low, replace it. |
+| Remote paired but presses do nothing | Look at the Remote page's Live box. If nothing shows, re-pair it. If presses show but the wrong bulb reacts, change the actions. |
+| Remote stops working after weeks unused | Pair it again (Remote page → Pair a remote). |
+| Forgot the IP address | Check your router's device list (it's called `aidot`), try `http://aidot.local/`, or watch the serial monitor while it starts. |
+
+**Start over completely:** hold the board's **BOOT** button (XIAO: **B**) for 5 seconds while it's running, or press **Erase everything** in Settings. It wipes Wi-Fi, login, bulbs, knob and remote settings, then restarts in setup mode.
+
+The board's own LEDs are kept off. The red power LED on classic ESP32 boards is hard-wired on.
+
+## 11. Technical details
+
+### HTTP API (for scripts and other automations)
 
 | Request | Does |
 |---|---|
 | `GET /api/state` | JSON list of bulbs: `name`, `online`, `on`, `bri` (1–100) |
 | `GET/POST /api/set?i=0&on=1` | bulb 0 on (`on=0` = off) |
-| `GET/POST /api/set?i=0&bri=40` | bulb 0 to 40 % (also turns it on) |
+| `GET/POST /api/set?i=0&bri=40` | bulb 0 to 40% (also turns it on) |
 | `GET/POST /api/set?i=all&on=0` | every bulb off |
 | `POST /api/refresh` | re-download the bulb list from the AiDot cloud |
-| `GET /api/knob` | what the knob currently controls, and its last input |
-| `GET /api/remote` | (C6 version) Zigbee status, paired remotes, and the last button press |
+| `GET /api/knob` | what the knob controls, its last input, and the count of ignored noise steps |
+| `GET /api/remote` | (C6) Zigbee status, paired remotes, last button press |
+| `POST /update/upload` | install a firmware `.bin` (multipart form field `fw`) |
 
 `i` is the bulb's position in the list, starting at 0.
 
----
+### Bulb protocol (ported from Home Assistant's `aidot` integration / python-aidot 0.3.59)
 
-## How it works
-
-| Step | Protocol (same as python-aidot 0.3.59) |
+| Step | Protocol |
 |---|---|
 | Cloud login | `POST https://prod-{us,eu,jp}-api.arnoo.com/v35/users/loginWithFreeVerification`, with the password RSA-PKCS#1 v1.5-encrypted using AiDot's public key |
 | Bulb list | `GET /houses`, then `GET /devices?houseId=…`. Keeps lights that have an `aesKey`. The list is saved in flash. |
 | Find bulbs | AES-256-ECB JSON `devDiscoveryReq` broadcast to UDP port 6666. Bulbs reply with their device ID. |
-| Control | TCP port 10000. Frame = `0x1EED`, int16 type, int32 length, then AES-128-ECB(JSON). `loginReq` first, then `setDevAttrReq {"OnOff":0/1,"Dimming":1–100}`. Pings every 30 s; reconnects automatically. |
+| Control | TCP port 10000. Frame = `0x1EED`, int16 type, int32 length, then AES-128-ECB(JSON). `loginReq` first, then `setDevAttrReq {"OnOff":0/1,"Dimming":1–100}`, confirmed with `getDevAttrReq`. Pings every 30 s; reconnects automatically. |
 
-**Zigbee remote (C6 version)**: a stripped-down port of what Home Assistant's ZHA and [zha-quirks](https://github.com/zigpy/zha-device-handlers) (`zhaquirks/tuya/ts0043.py`, `TuyaSmartRemoteOnOffCluster`) do for this remote:
+### Zigbee remote (ported from Home Assistant ZHA + [zha-quirks](https://github.com/zigpy/zha-device-handlers) `tuya/ts0043.py`)
 
 | Step | Protocol |
 |---|---|
 | Network | The C6 is the Zigbee **coordinator** (Espressif Zigbee SDK / ZBOSS). It uses channel 15, 20 or 25, between Wi-Fi channels 1/6/11. Wi-Fi and Zigbee share the radio through ESP-IDF coexistence. |
-| Join | When a remote joins, it gets the Tuya "magic spell": a Basic-cluster read of attributes `0x0004, 0x0000, 0x0001, 0x0005, 0x0007, 0xFFFE`. Then On/Off attribute `0x8004` is set to `1` (event mode). |
-| Press | Tuya command `0xFD` on the On/Off cluster (`0x0006`). The source endpoint is the button (1–3), and payload byte 0 is `0` single, `1` double, `2` hold. The ESP32 replies with a ZCL Default Response so the remote doesn't resend, and drops frames that repeat the same sequence number. Standard On/Off/Toggle commands (remotes in "command" mode) count as a single press. |
+| Join | The Tuya "magic spell": a Basic-cluster read of attributes `0x0004, 0x0000, 0x0001, 0x0005, 0x0007, 0xFFFE`. Then On/Off attribute `0x8004` is set to `1` (event mode). |
+| Press | Tuya command `0xFD` on the On/Off cluster (`0x0006`). The source endpoint is the button (1–3), and payload byte 0 is `0` single, `1` double, `2` hold. The ESP32 replies with a ZCL Default Response and drops repeated sequence numbers. Standard On/Off/Toggle commands count as a single press. |
 
-Files in `esp32_aidot/`:
+### Files
 
 | File | Contents |
 |---|---|
-| `esp32_aidot.ino` | Wi-Fi, setup portal, settings storage, web server and API |
-| `aidot_bulb.h` | LAN discovery and the TCP connection to each bulb |
-| `knob.h` | Rotary encoder: interrupt decoder, button click/double/hold, speed-based steps, knob settings |
-| `zigbee_remote.h` | (C6 only) Zigbee coordinator, Tuya remote setup, and button-press decoding |
-| `remote.h` | (C6 only) Remote button → action/bulb settings, and the list of paired remotes |
-| `aidot_cloud.h` | AiDot cloud login and bulb list |
-| `aidot_crypto.h` | Self-contained AES-ECB and RSA-encrypt, so it builds on every ESP32 Arduino core (2.x–4.x) |
-| `web_pages.h` | The web UI |
-| `countries.h` | Country → cloud region table, generated from python-aidot |
+| `esp32_aidot/esp32_aidot.ino` | Wi-Fi, setup portal, settings storage, web pages and API, fail-safes |
+| `esp32_aidot/aidot_bulb.h` | LAN discovery, the TCP connection to each bulb, delivery check and resend |
+| `esp32_aidot/knob.h` | Rotary encoder: interrupt decoder with noise filters, button click/double/hold, speed-based steps |
+| `esp32_aidot/ota.h` | Firmware updates: daily GitHub Releases check, install, 60-second rollback guard |
+| `esp32_aidot/zigbee_remote.h` | (C6 only) Zigbee coordinator, Tuya remote setup, button-press decoding |
+| `esp32_aidot/remote.h` | (C6 only) Remote button → action/bulb settings, paired-remote list |
+| `esp32_aidot/aidot_cloud.h` | AiDot cloud login and bulb list |
+| `esp32_aidot/aidot_crypto.h` | Self-contained AES-ECB and RSA-encrypt (builds on every ESP32 Arduino core, 2.x–4.x) |
+| `esp32_aidot/web_pages.h` | Web page styling and the lights page |
+| `esp32_aidot/countries.h` | Country → cloud region table (from python-aidot) |
+| `partitions_zigbee.csv` | Flash layout for the C6: two app slots for updates plus Zigbee storage |
+| `.github/workflows/release.yml` | Builds every board and publishes a Release when a `v*` tag is pushed |
+| `tools/knob_test/` | Stand-alone knob wiring test |
+| `tools/test_crypto.py` | Checks the crypto code against python-aidot (`pip install ziglang cryptography`, then `python tools/test_crypto.py`) |
 
-`tools/test_crypto.py` builds the crypto code on a PC and checks it against python-aidot and the Python `cryptography` package: `pip install ziglang cryptography`, then `python tools/test_crypto.py`.
+### Privacy and security notes
 
-## Notes and limitations
+- The repo contains **no personal settings**. Your Wi-Fi and AiDot login are typed into the ESP32's setup page and stored only in its flash, so that "Re-sync" works. The only fixed values in the code are AiDot's public app ID and public key, which are the same ones Home Assistant uses.
+- The web pages have no login, so anyone on your Wi-Fi can switch the lights or upload firmware. That's the same trust level as the AiDot app on your network.
+- HTTPS to the AiDot cloud and to GitHub (for updates) doesn't check certificates, because there's no certificate store on the ESP32. Someone able to intercept your internet connection could in theory push their own firmware. Turn off automatic updates if that worries you.
 
-- **Zigbee remote:** written from the ZHA/zha-quirks protocol and compiled against the Espressif Zigbee SDK. It hasn't been tested against a physical TS0043 yet. If a press doesn't show up in the Live box, the serial monitor shows `[zigbee]` lines for joins and presses. Battery remotes sleep between presses, so if one stops responding after a very long idle period, pair it again.
+### Limitations
 
-- Up to 12 bulbs. Only bulbs in houses you **own** in the AiDot app are listed (same as Home Assistant).
-- Your Wi-Fi and AiDot passwords are stored in the ESP32's flash so that "Re-sync" works. The control page has no login, so anyone on your Wi-Fi can switch your lights (same as the AiDot app on the LAN).
-- HTTPS to the AiDot cloud doesn't verify the server certificate, to avoid bundling a CA store. The password is RSA-encrypted inside that connection anyway.
-- The protocol was ported from python-aidot 0.3.59. The firmware compiles for ESP32, S3 and C3, and the crypto is tested against the Python library, but it hasn't been tested against every bulb model yet. If a bulb shows **Offline**, check the serial monitor output.
+- Up to 12 bulbs and 8 remotes. On/off and brightness only (no colour or effects, on purpose).
+- The Zigbee remote code follows the ZHA/zha-quirks protocol and compiles against the Espressif Zigbee SDK, but it hasn't been tested with a physical TS0043 yet. The serial monitor shows `[zigbee]` and `[remote]` lines for joins and presses.
 
 ## Credits
 
-Based on the Home Assistant `aidot` integration (Apache-2.0), `python-aidot` (MIT), and, for the Zigbee remote, ZHA / `zha-quirks` (Apache-2.0). Not affiliated with AiDot.
+Based on the Home Assistant `aidot` integration (Apache-2.0), `python-aidot` (MIT), and ZHA / `zha-quirks` (Apache-2.0) for the Zigbee remote. Not affiliated with AiDot, Linkind or MOES.

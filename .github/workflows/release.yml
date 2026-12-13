@@ -1,0 +1,61 @@
+# Builds the firmware for every board and publishes a GitHub Release.
+# The ESP32s check this repo's latest release once a day and update themselves.
+#
+#   Make a release:  git tag v1.0.1 && git push origin v1.0.1
+#   (or GitHub > Releases > "Draft a new release" > new tag v1.0.1 > Publish)
+name: Release firmware
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to build and release, e.g. v1.0.1"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Check the tag looks like a version
+        run: echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "Tag must look like v1.2.3"; exit 1; }
+
+      - name: Build all boards
+        run: |
+          export PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"$TAG\\\""
+          pio run -e esp32dev -e esp32-s3 -e esp32-c3 -e xiao-esp32c6
+          mkdir -p out
+          for env in esp32dev esp32-s3 esp32-c3 xiao-esp32c6; do
+            cp ".pio/build/$env/firmware.bin" "out/firmware-$env.bin"
+          done
+          ls -l out
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/*.bin --clobber
+          else
+            gh release create "$TAG" out/*.bin --title "$TAG" --generate-notes --target "$GITHUB_SHA"
+          fi
