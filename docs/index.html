@@ -142,7 +142,7 @@ function render(){
   const msg=$('#msg');msg.hidden=!off.length;
   msg.textContent=off.length?off.join(', ')+(off.length>1?' are':' is')+' offline (unplugged, or no internet at home). Showing the last known state.':'';
   groups=gs;
-  if(!gs.length){$('#list').innerHTML='<p class="empty">'+(list.length?'No lights yet.':'Waiting for the boxes…')+'</p>';sig='';return}
+  if(!gs.length){$('#list').innerHTML='<p class="empty">'+(list.length?'No lights yet.':'Waiting for the boxes… If this stays empty, no box has the remote-access login yet: at home, open a box\'s Settings (e.g. http://emily.local/setup) → Remote access, enter the box login and save.')+'</p>';sig='';return}
   const n=gs.map(g=>g.id+':'+g.bulbs.map(b=>b.id).join()).join('|');
   if(n!==sig){sig=n;build(gs)}
   gs.forEach((g,gi)=>g.bulbs.forEach((b,j)=>update(g,b,gi+'_'+j)));
