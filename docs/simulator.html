@@ -102,7 +102,7 @@ select{background:var(--bg);border:1px solid var(--line);border-radius:8px;paddi
 
 <div class="wrap">
  <div class="stage">
-  <svg id="scene" viewBox="0 0 1000 640" role="img" aria-label="House with three knob boxes, four bulbs, a router and the internet"></svg>
+  <svg id="scene" viewBox="0 0 1000 640" role="img" aria-label="House with three knob boxes, three bulbs, a router and the internet"></svg>
   <div class="legend">
    <span><i style="background:var(--wifi)"></i>bulb connection (TCP)</span>
    <span><i style="background:var(--acc)"></i>command to a bulb</span>
@@ -186,18 +186,18 @@ const PRESS=['Single','Double','Hold'];
 
 // ---------------------------------------------------------------- world
 let now=0,speed=10,timers=[],logLines=[],sel='kim',selBulb=null,phoneView='cloud';
-let W,BULBS,BOXES,broker,packets=[];
+let W,BULBS,BOXES,KNOB_PICK,broker,packets=[];
 
 function init(){
  now=0;timers=[];logLines=[];packets=[];
  W={router:true,internet:true,broker:true,phoneHome:false,n:0,published:[{tag:'v1.0.0',bad:false}],building:null};
  broker={sessions:{},online:{},state:{}};
  BULBS=[
-  {id:'b1',name:'Living room',acct:'A',x:200,y:300},
-  {id:'b2',name:'Bedroom',acct:'A',x:430,y:300},
-  {id:'b3',name:'Desk lamp',acct:'E',x:730,y:300},
-  {id:'b4',name:'Floor lamp',acct:'E',x:885,y:300}].map(b=>({...b,powered:true,epoch:1,bootUntil:0,on:false,dim:60,flaky:false}));
+  {id:'b1',name:"Kim's light",acct:'A',x:200,y:300},
+  {id:'b2',name:"Chris's light",acct:'A',x:430,y:300},
+  {id:'b3',name:"Emily's light",acct:'E',x:805,y:300}].map(b=>({...b,powered:true,epoch:1,bootUntil:0,on:false,dim:60,flaky:false}));
  BULBS[0].on=true;BULBS[0].dim=70;BULBS[2].on=true;BULBS[2].dim=40;
+ KNOB_PICK={kim:['b1'],chris:['b2']}; // Settings → Lights this box controls → Only these lights
  BOXES=[
   {id:'kim',name:'Kim',mac:'1a0011',board:'XIAO ESP32-C6',acct:'A',remote:true,x:175,y:520},
   {id:'chris',name:'Chris',mac:'2b0022',board:'ESP32 dev board',acct:'A',x:420,y:520},
@@ -224,7 +224,7 @@ function newBox(d){
   conns:own.map(x=>({id:x.id,online:false,hasIp:true,nextConnect:0,retryDelay:5000,lastPing:0,ping:0,on:false,dim:100,epoch:0,
    wantOn:-1,wantDim:-1,wantSince:0,checkAt:0,asked:false,askedAt:0,resends:0,repOn:false,repDim:0,reportMs:0})),
   disc:{next:0,fast:5},peers:{},helloAt:0,leadSince:0,lightsName:false,zbUpAt:0,
-  knob:{set:{slow:2,fast:10,reverse:false,turnOn:true,spd:4,click:'toggle',dbl:'none',hold:'full',holdMs:600,night:10,guard:250,all:true,targets:own.map(x=>x.id)},
+  knob:{set:{slow:2,fast:10,reverse:false,turnOn:true,spd:4,click:'toggle',dbl:'none',hold:'full',holdMs:600,night:10,guard:250,all:!KNOB_PICK[d.id],targets:KNOB_PICK[d.id]||own.map(x=>x.id)},
    pending:0,detents:0,lastDetentRt:0,lastDir:0,btnDownRt:0,btnUpRt:0,rejected:0,queue:[],focus:-1,lastUse:0,level:0,dirty:false,lastSend:0,lastTurn:-1e9,
    lastInput:'nothing yet',restore:[],swap:false,noisy:false,stuck:false,
    bt:{stable:false,lastRaw:false,waiting:false,holdFired:false,ignoring:false,changedAt:0,pressedAt:0,releasedAt:0,lastFire:0},raw:false,trace:[]},
@@ -285,13 +285,14 @@ function sendToBulb(b,c,kind,payload){ // returns false if the write fails (conn
  }
  return true;
 }
-function report(b,c,bl){c.on=bl.on;c.dim=bl.dim;c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;c.ping=0}
+const wantMatches=c=>c.repOn===(c.wantOn===1)&&(c.wantDim<0||!c.wantOn||Math.abs(c.repDim-c.wantDim)<=1);
+function report(b,c,bl){c.on=bl.on;c.dim=bl.dim;c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;c.ping=0;if(c.wantOn>=0&&c.checkAt&&wantMatches(c))c.tookIt=true}
 function bulbNotify(bl){ // a bulb tells every connected box its new state
  for(const b of BOXES){const c=b.conns.find(x=>x.id===bl.id);if(c&&c.online&&boxOnWifi(b)&&c.epoch===bl.epoch){report(b,c,bl);pkt(bl,b,'var(--wifi)',300)}}
 }
 function bulbSendWant(b,c){
  if(!sendToBulb(b,c,'set',{on:c.wantOn,dim:c.wantDim>=0?c.wantDim:null}))return false;
- c.on=!!c.wantOn;if(c.wantDim>=0)c.dim=c.wantDim;c.checkAt=now+C.CHECK1;c.asked=false;return true;
+ c.on=!!c.wantOn;if(c.wantDim>=0)c.dim=c.wantDim;c.checkAt=now+C.CHECK1;c.asked=false;c.tookIt=false;return true;
 }
 function bulbSet(b,c,onOff,dim){ // mirrors bulbSet(): -1 = leave
  if(onOff<0&&dim<0)return false;
@@ -310,7 +311,7 @@ function deliveryLoop(b,c){
  if(now<c.checkAt)return;
  if(!c.asked){c.asked=true;c.askedAt=now;c.checkAt=now+C.CHECK2;sendToBulb(b,c,'get');return}
  const fresh=c.reportMs&&c.reportMs>=c.askedAt;
- const match=c.repOn===(c.wantOn===1)&&(c.wantDim<0||!c.wantOn||Math.abs(c.repDim-c.wantDim)<=1);
+ const match=c.tookIt||wantMatches(c);
  if(!fresh||match||c.resends>=2){
   if(!fresh)log(b,'w','['+name+'] no answer to the delivery check (command may be lost)');
   else if(!match)log(b,'w','['+name+'] still not right after 2 resends, giving up');
@@ -692,7 +693,7 @@ function drawScene(){
  el('rect',{x:30,y:236,width:940,height:390,fill:'var(--wall)',stroke:'var(--ink)','stroke-width':3},svg);
  el('line',{x1:640,y1:236,x2:640,y2:626,stroke:'var(--ink)','stroke-width':3},svg);
  el('rect',{x:30,y:600,width:940,height:26,fill:'var(--line)'},svg);
- const rk=el('text',{x:44,y:262,'font-size':14,fill:'var(--mute)'},svg);rk.textContent="Kim & Chris (shared AiDot account)";
+ const rk=el('text',{x:44,y:262,'font-size':14,fill:'var(--mute)'},svg);rk.textContent="Kim & Chris (shared account; each knob has its own light)";
  const re=el('text',{x:654,y:262,'font-size':14,fill:'var(--mute)'},svg);re.textContent="Emily (her own account)";
  // router
  const r=g({class:'hit'});r.addEventListener('click',()=>selectThing('router'));
@@ -824,7 +825,7 @@ function renderRemote(){
  const k=box('kim');
  $('#remoteLive').textContent='last press: '+k.remoteLast;
  const opt=(arr,cur)=>arr.map(([v,l])=>`<option value="${v}"${v===cur?' selected':''}>${esc(l)}</option>`).join('');
- const tg=[['all','All bulbs'],['knob','Knob\'s bulbs'],['@0','Bulb 1 (Living room)'],['@1','Bulb 2 (Bedroom)']];
+ const tg=[['all','All bulbs'],['knob','Knob\'s bulbs'],['@0',"Bulb 1 (Kim's light)"],['@1',"Bulb 2 (Chris's light)"]];
  $('#slots').innerHTML='<tr><th>Button</th><th>Press</th><th>Action</th><th>Bulbs</th></tr>'+k.rslots.map((row,bi)=>row.map((s,pi)=>`<tr><td>${pi?'':['Top','Middle','Bottom'][bi]}</td><td>${PRESS[pi]}</td><td><select data-rs="${bi}-${pi}-a" aria-label="Action">${opt(RACTIONS,s.a)}</select></td><td><select data-rs="${bi}-${pi}-t" aria-label="Bulbs">${opt(tg,s.t)}</select></td></tr>`).join('')).join('');
 }
 function renderPhone(){
@@ -881,8 +882,8 @@ const SCEN=[
  ['Kim crashes 3 times','Crash loop → safe mode.',()=>{const k=box('kim');crash(k);let n=1;const again=()=>{if(n++<3&&k.st!=='off'){crash(k);at(4000,again)}};at(4000,again)}],
  ['Publish an update','New release; watch it spread.',()=>publish(false)],
  ['Publish a broken update','It crashes on start; watch the rollback.',()=>publish(true)],
- ['Living room bulb loses power','For 3 minutes. Try the knob meanwhile.',()=>{const b=bulb('b1');setBulbPower(b,false);at(180000,()=>setBulbPower(b,true))}],
- ['Flaky bedroom bulb','Ignores half the commands.',()=>{bulb('b2').flaky=!bulb('b2').flaky;renderFaults()}]];
+ ["Kim's light loses power",'For 3 minutes. Try the knob meanwhile.',()=>{const b=bulb('b1');setBulbPower(b,false);at(180000,()=>setBulbPower(b,true))}],
+ ["Flaky Chris's light",'Ignores half the commands.',()=>{bulb('b2').flaky=!bulb('b2').flaky;renderFaults()}]];
 function renderScen(){$('#scen').innerHTML=SCEN.map((s,i)=>`<button class="btn" data-sc="${i}">${esc(s[0])}<small>${esc(s[1])}</small></button>`).join('')}
 function renderLog(){
  if(!logDirty)return;logDirty=false;

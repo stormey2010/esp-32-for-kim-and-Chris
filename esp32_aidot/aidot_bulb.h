@@ -61,6 +61,7 @@ struct Bulb {
   int8_t wantDim = -1;  // -1 = brightness not part of the command
   uint32_t wantSince = 0, checkAt = 0, askedAt = 0;
   bool asked = false;
+  bool tookIt = false;  // the bulb reported the wanted state at some point after the send
   uint8_t resends = 0;
   bool repOn = false;  // last state the bulb itself reported
   int repDim = 0;
@@ -68,6 +69,12 @@ struct Bulb {
 };
 
 static Bulb g_bulbs[MAX_BULBS];
+
+// Does the state the bulb last reported match the command waiting to be confirmed?
+static bool bulbReportMatchesWant(const Bulb& b) {
+  return b.repOn == (b.wantOn == 1) &&
+         (b.wantDim < 0 || !b.wantOn || abs(b.repDim - b.wantDim) <= 1);
+}
 static int g_bulbCount = 0;
 static String g_userId;
 static uint32_t g_loginCounter = 0;
@@ -223,7 +230,12 @@ static void bulbHandleMessage(Bulb& b, const char* json, size_t len) {
   if (attr.is<JsonObject>()) {
     if (!attr["OnOff"].isNull()) b.on = b.repOn = attr["OnOff"].as<int>() != 0;
     if (!attr["Dimming"].isNull()) b.dim = b.repDim = constrain(attr["Dimming"].as<int>(), 0, 100);
-    if (!attr["OnOff"].isNull() || !attr["Dimming"].isNull()) b.reportMs = millis() | 1;
+    if (!attr["OnOff"].isNull() || !attr["Dimming"].isNull()) {
+      b.reportMs = millis() | 1;
+      // Once the bulb has shown our command, it was delivered. A different state reported later
+      // is someone else's change (another box, the remote, the app) and must not be undone.
+      if (b.wantOn >= 0 && b.checkAt && bulbReportMatchesWant(b)) b.tookIt = true;
+    }
   }
 }
 
@@ -320,6 +332,7 @@ static bool bulbSendWant(Bulb& b) {
   if (b.wantDim >= 0) b.dim = b.wantDim;
   b.checkAt = (millis() + 1500) | 1;
   b.asked = false;
+  b.tookIt = false;
   return true;
 }
 
@@ -359,8 +372,7 @@ static void bulbDeliveryLoop(Bulb& b, uint32_t now) {
     return;
   }
   const bool fresh = b.reportMs && (int32_t)(b.reportMs - b.askedAt) >= 0;
-  const bool match = b.repOn == (b.wantOn == 1) &&
-                     (b.wantDim < 0 || !b.wantOn || abs(b.repDim - b.wantDim) <= 1);
+  const bool match = b.tookIt || bulbReportMatchesWant(b);
   if (!fresh || match || b.resends >= 2) {  // confirmed, can't tell, or tried enough
     b.wantOn = -1;
     return;

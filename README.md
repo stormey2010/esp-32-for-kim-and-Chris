@@ -352,6 +352,7 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 ### Knob (`/knob`)
 - **Live** box: what the knob controls, the last turn or click, and how many noisy steps it ignored.
 - **Lights this box controls:** **All lights on this account** (new ones join automatically) or **Only these lights** (tick them). The chosen lights act as one group. It's the same setting as in Settings, and only this box's own account's lights are listed.
+  - **This home's setup:** Kim & Chris share one account with two lights, so on **http://kim.local/knob** choose **Only these lights** and tick only Kim's light, and on **http://chris.local/knob** tick only Chris's light. Each knob then controls just its own light. Emily's account has one light, so her box can stay on **All lights on this account**. Kim's remote is set separately on **http://kim.local/remote**: by default the top button toggles both lights, the middle one the first light and the bottom one the second.
 - **Step when turning slowly / spinning fast:** for example, 2% per click when slow, up to 10% per click when spinning. Set both the same for fixed steps.
 - **Turning up while off switches the light on:** on by default.
 - **Reverse direction:** tick this if clockwise makes the lights dimmer.
