@@ -524,7 +524,7 @@ The MQTT client runs in its own task at the same priority as the main loop, so a
 - The repo contains **no personal settings**. Your Wi-Fi and AiDot login are typed into the ESP32's setup page and stored only in its flash, so that "Re-sync" works. The only fixed values in the code are AiDot's public app ID and public key, which are the same ones Home Assistant uses.
 - The web pages have no login, so anyone on your Wi-Fi can switch the lights or upload firmware. That's the same trust level as the AiDot app on your network.
 - Remote access goes only through your own broker login. The box checks the broker's TLS certificate, and the dashboard connects over secure WebSockets. Anyone with that login can switch the lights and trigger an update (of the real release from this repo, nothing else).
-- HTTPS to the AiDot cloud and to GitHub (for updates) doesn't check certificates, because there's no certificate store on the ESP32. Someone able to intercept your internet connection could in theory push their own firmware. Turn off automatic updates if that worries you.
+- Updates are fetched over HTTPS with GitHub's certificate checked (the ESP32's built-in list of trusted certificate authorities), so only firmware really published in this repo's Releases is installed. The AiDot cloud login (used only at setup and for **Re-sync bulbs**) still skips the certificate check; the password is RSA-encrypted before it's sent.
 
 ### Limitations
 
