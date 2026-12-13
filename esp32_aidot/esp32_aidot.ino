@@ -28,6 +28,7 @@
 #include "home.h"  // boxes on the same Wi-Fi find each other
 #include "knob.h"
 #include "remote.h"  // Zigbee scene remote (ESP32-C6 build only)
+#include "share.h"   // copies of the other boxes' lights, takeover, lights.local
 #include "web_pages.h"
 
 static const char* AP_SSID = "ESP32";  // open network, no password, only while setting up
@@ -158,6 +159,7 @@ static bool syncFromCloud() {
   for (const BulbConfig& c : r.bulbs) bulbInit(g_bulbs[g_bulbCount++], c);
   saveBulbs();
   g_status = g_bulbCount ? "" : "Signed in, but this AiDot account has no lights.";
+  shareRefreshMine();
   Serial.printf("[cloud] %d light(s) saved\n", g_bulbCount);
   discoveryRestart();
   return true;
@@ -292,17 +294,6 @@ static void handleSave() {
   }
 }
 
-// Which AiDot account this box uses, as a short fingerprint (not the email), so the shared lights
-// page can put boxes on the same account together.
-static String accountTag() {
-  if (!g_userId.length()) return "";
-  uint32_t h = 2166136261u;  // FNV-1a
-  for (char c : g_userId) h = (h ^ (uint8_t)c) * 16777619u;
-  char b[9];
-  snprintf(b, sizeof(b), "%08x", (unsigned)h);
-  return b;
-}
-
 // Send the remote-access settings to the other boxes in the home.
 static String formEncode(const String& v) {
   static const char* hex = "0123456789ABCDEF";
@@ -380,6 +371,7 @@ static void buildState(JsonDocument& d) {
     o["on"] = b.on;
     o["bri"] = max(1, b.dim);
   }
+  if (g_standbyCount) shareStateJson(d["standby"].to<JsonArray>());
 }
 
 static void handleState() {
@@ -394,6 +386,11 @@ static void handleState() {
 // Switch bulb `which` ("all" or its index). on/bri: -1 = leave. Returns bulbs reached, or -1 if
 // there is no such bulb.
 static int applySet(const String& which, int on, int bri) {
+  if (which.startsWith("s")) {  // a light this box is standing in for ("s<n>", see share.h)
+    const int i = which.substring(1).toInt();
+    if (which.length() < 2 || i < 0 || i >= g_standbyCount) return -1;
+    return bulbSet(g_standby[i], on, bri) ? 1 : 0;
+  }
   int done = 0, tried = 0;
   for (int i = 0; i < g_bulbCount; i++) {
     if (which != "all" && which != String(i)) continue;
@@ -920,6 +917,9 @@ static void factoryReset() {
   g_prefs.begin("cloud", false);
   g_prefs.clear();
   g_prefs.end();
+  g_prefs.begin("share", false);
+  g_prefs.clear();
+  g_prefs.end();
 #if HAS_ZIGBEE_REMOTE
   g_prefs.begin("remote", false);
   g_prefs.clear();
@@ -1180,7 +1180,8 @@ void setup() {
     Serial.printf("[wifi] connected, IP %s  ->  http://%s  or  http://%s.local\n",
                   WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str(), g_hostname.c_str());
     configTime(0, 0, "pool.ntp.org", "time.google.com");
-    if (MDNS.begin(g_hostname.c_str())) MDNS.addService("http", "tcp", 80);
+    g_mdnsUp = MDNS.begin(g_hostname.c_str());
+    if (g_mdnsUp) MDNS.addService("http", "tcp", 80);
     if (g_bulbCount == 0 || !g_userId.length()) {
       syncFromCloud();
     } else {
@@ -1196,6 +1197,7 @@ void setup() {
 #endif
   }
 
+  shareBegin(g_server, lastUserInputMs);
   setupRoutes();
   const char* wanted[] = {"Origin"};
   g_server.collectHeaders(wanted, 1);
@@ -1224,12 +1226,27 @@ void loop() {
       if (WiFi.softAPgetStationNum() == 0) ESP.restart();
       g_portalIdleRebootAt = millis() + 60000;
     }
+    // After a power cut the router often comes back after the boxes. Keep trying the saved Wi-Fi
+    // in the background (while nobody is on the setup network) and restart as soon as it works.
+    static uint32_t retryAt = millis() + 30000;
+    if (g_portalIdleRebootAt && !g_safeMode && g_joinState == 0 && g_cfg.wifiSsid.length()) {
+      if (WiFi.status() == WL_CONNECTED) {
+        Serial.println("[wifi] home Wi-Fi is back - restarting normally");
+        delay(100);
+        ESP.restart();
+      }
+      if ((int32_t)(millis() - retryAt) >= 0) {
+        retryAt = millis() + 30000;
+        if (WiFi.softAPgetStationNum() == 0) WiFi.begin(g_cfg.wifiSsid.c_str(), g_cfg.wifiPass.c_str());
+      }
+    }
   } else {
     bulbsLoop();
     discoveryLoop();
     knobLoop();
     if (WiFi.status() == WL_CONNECTED) homeLoop();
     cloudLoop(buildState, handleCloudCommand);
+    shareLoop(WiFi.status() == WL_CONNECTED);
 #if HAS_ZIGBEE_REMOTE
     remoteLoop();
 #endif

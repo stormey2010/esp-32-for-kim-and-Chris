@@ -28,6 +28,7 @@ static const char* GEN1_MODEL = "lk.WIFI-RGBWLight-D0006";
 // What we keep from the cloud device list (persisted in flash).
 struct BulbConfig {
   String id, name, modelId, password, aesKey, ip;
+  String uid;  // AiDot account user id; empty = this box's own account (g_userId)
   bool simpleVersion = false;
 };
 
@@ -69,6 +70,10 @@ struct Bulb {
 
 static Bulb g_bulbs[MAX_BULBS];
 static int g_bulbCount = 0;
+// Bulbs of another box's account, run by this box only while every box on that account is
+// offline (see share.h). Same code paths as the box's own bulbs.
+static Bulb g_standby[MAX_BULBS];
+static int g_standbyCount = 0;
 static String g_userId;
 static uint32_t g_loginCounter = 0;
 
@@ -279,14 +284,15 @@ static void bulbConnect(Bulb& b) {
   b.seq = 1;
   b.loggingIn = true;
 
+  const String& uid = b.cfg.uid.length() ? b.cfg.uid : g_userId;
   JsonDocument d;
   d["service"] = "device";
   d["method"] = "loginReq";
   d["seq"] = last9Digits(epochMs() + g_loginCounter++);
-  d["srcAddr"] = g_userId;
+  d["srcAddr"] = uid;
   d["deviceId"] = b.cfg.id;
   JsonObject p = d["payload"].to<JsonObject>();
-  p["userId"] = g_userId;
+  p["userId"] = uid;
   p["password"] = b.cfg.password;
   p["timestamp"] = timestampString();
   p["ascNumber"] = 1;
@@ -373,13 +379,20 @@ static void bulbDeliveryLoop(Bulb& b, uint32_t now) {
 
 static void bulbsDisconnectAll() {
   for (int i = 0; i < g_bulbCount; i++) g_bulbs[i].sock.stop();
+  for (int i = 0; i < g_standbyCount; i++) g_standby[i].sock.stop();
 }
 
+static void bulbsLoopSet(Bulb* set, int count, uint32_t now, bool& triedConnect);
 static void bulbsLoop() {
   const uint32_t now = millis();
   bool triedConnect = false;  // at most one (blocking) connect per loop pass
-  for (int i = 0; i < g_bulbCount; i++) {
-    Bulb& b = g_bulbs[i];
+  bulbsLoopSet(g_bulbs, g_bulbCount, now, triedConnect);
+  bulbsLoopSet(g_standby, g_standbyCount, now, triedConnect);
+}
+
+static void bulbsLoopSet(Bulb* set, int count, uint32_t now, bool& triedConnect) {
+  for (int i = 0; i < count; i++) {
+    Bulb& b = set[i];
     if (b.online) {
       bulbPump(b);
       if (!b.online) continue;
@@ -462,13 +475,27 @@ static void discoveryRestart() {
   g_nextDiscoveryMs = millis();
 }
 
+static void discoveryFound(Bulb& b, IPAddress from) {
+  if (!b.hasIp || b.ip != from) {
+    Serial.printf("[%s] found at %s\n", b.cfg.name.c_str(), from.toString().c_str());
+    b.ip = from;
+    b.hasIp = true;
+    if (b.online) bulbDisconnect(b, "IP changed");
+    b.retryDelayMs = 5000;
+    b.nextConnectMs = millis();
+  } else if (!b.online && !b.loggingIn) {
+    b.nextConnectMs = min(b.nextConnectMs, millis() + 1000);
+  }
+}
+
 static void discoveryLoop() {
-  if (!WiFi.isConnected() || g_bulbCount == 0) return;
+  if (!WiFi.isConnected() || g_bulbCount + g_standbyCount == 0) return;
 
   if ((int32_t)(millis() - g_nextDiscoveryMs) >= 0) {
     discoverySend();
     bool anyOffline = false;
     for (int i = 0; i < g_bulbCount; i++) anyOffline |= !g_bulbs[i].online;
+    for (int i = 0; i < g_standbyCount; i++) anyOffline |= !g_standby[i].online;
     uint32_t interval = g_fastDiscoveries > 0 ? 6000 : (anyOffline ? 60000 : 120000);
     if (g_fastDiscoveries > 0) g_fastDiscoveries--;
     g_nextDiscoveryMs = millis() + interval;
@@ -491,19 +518,9 @@ static void discoveryLoop() {
     const char* devId = d["payload"]["devId"];
     if (!devId) continue;
 
-    for (int i = 0; i < g_bulbCount; i++) {
-      Bulb& b = g_bulbs[i];
-      if (b.cfg.id != devId) continue;
-      if (!b.hasIp || b.ip != from) {
-        Serial.printf("[%s] found at %s\n", b.cfg.name.c_str(), from.toString().c_str());
-        b.ip = from;
-        b.hasIp = true;
-        if (b.online) bulbDisconnect(b, "IP changed");
-        b.retryDelayMs = 5000;
-        b.nextConnectMs = millis();
-      } else if (!b.online && !b.loggingIn) {
-        b.nextConnectMs = min(b.nextConnectMs, millis() + 1000);
-      }
-    }
+    for (int i = 0; i < g_bulbCount; i++)
+      if (g_bulbs[i].cfg.id == devId) discoveryFound(g_bulbs[i], from);
+    for (int i = 0; i < g_standbyCount; i++)
+      if (g_standby[i].cfg.id == devId) discoveryFound(g_standby[i], from);
   }
 }

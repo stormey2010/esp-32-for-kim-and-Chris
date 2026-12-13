@@ -23,6 +23,7 @@ static const int MAX_PEERS = 6;
 
 struct Peer {
   String id, name, host, env, ver;
+  String acct, bv;  // its AiDot account fingerprint and bulb-list version (see share.h)
   IPAddress ip;
   uint32_t seenMs = 0;  // 0 = empty slot
 };
@@ -31,6 +32,8 @@ static Peer g_peers[MAX_PEERS];
 static String g_boxId;     // MAC address, 12 hex digits
 static String g_boxName;   // set on the Settings page ("Kim", "Chris", "Emily"…)
 static String g_hostname;  // from the name: "kim" -> http://kim.local
+static String g_homeAcct, g_homeBv;  // this box's, set by share.h
+static void (*g_homeOnPeer)(const Peer&) = nullptr;  // share.h: a hello arrived
 static WiFiUDP g_homeUdp;
 static bool g_homeUp = false;
 static uint32_t g_homeHelloAt = 0;
@@ -99,6 +102,10 @@ static void homeSend(const char* type) {
   d["env"] = FW_ENV;
   d["ver"] = FW_VERSION;
   d["latest"] = g_otaLatest;
+  if (g_homeAcct.length()) {
+    d["acct"] = g_homeAcct;
+    d["bv"] = g_homeBv;
+  }
   String s;
   serializeJson(d, s);
   g_homeUdp.beginPacket(IPAddress(255, 255, 255, 255), HOME_PORT);
@@ -156,6 +163,8 @@ static void homeHandlePacket(const char* buf, IPAddress from) {
   slot->host = String(d["host"] | "").substring(0, 32);
   slot->env = String(d["env"] | "").substring(0, 20);
   slot->ver = String(d["ver"] | "").substring(0, 20);
+  slot->acct = String(d["acct"] | "").substring(0, 8);
+  slot->bv = String(d["bv"] | "").substring(0, 8);
   slot->ip = from;
   slot->seenMs = millis() | 1;
   if (isNew) {
@@ -165,6 +174,7 @@ static void homeHandlePacket(const char* buf, IPAddress from) {
   }
 
   otaPeerKnowsRelease(String(d["latest"] | ""));
+  if (g_homeOnPeer) g_homeOnPeer(*slot);
   if (String(d["t"] | "") == "go") {
     Serial.printf("[home] %s says: update now\n", slot->name.c_str());
     g_otaInstallNow = true;

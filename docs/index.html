@@ -131,10 +131,19 @@ function render(){
     c.innerHTML='<i></i>';c.append(b.state.box||b.id);c.title=b.online?'online':'offline';$('#boxes').append(c)}
   const acc=new Map();
   for(const b of list){const k=b.state.acct||'box:'+b.id;if(!acc.has(k))acc.set(k,[]);acc.get(k).push(b)}
+  // An account whose boxes are all offline may be run for now by another box (see share.h).
+  const standbyFor=acct=>{for(const b of list){if(!b.online)continue;
+    const sg=(b.state.standby||[]).find(x=>x.acct===acct);if(sg)return{box:b,sg}}return null};
   const gs=[...acc.values()].map(bs=>{
-    const src=bs.find(b=>b.online)||bs[0];   // control through a box that's online
-    return{id:src.id,online:src.online,title:bs.map(b=>b.state.box).join(' & '),
-      bulbs:(src.state.bulbs||[]).map((x,i)=>({...x,i}))}}).filter(g=>g.bulbs.length);
+    const src=bs.find(b=>b.online);   // control through a box that's online
+    const sb=!src&&bs[0].state.acct?standbyFor(bs[0].state.acct):null;
+    const title=bs.map(b=>b.state.box).join(' & ');
+    if(sb)return{id:sb.box.id,online:true,standby:1,title:title+' (run by '+sb.box.state.box+')',bulbs:sb.sg.bulbs};
+    const o=src||bs[0];
+    return{id:o.id,online:!!src,title,bulbs:(o.state.bulbs||[]).map((x,i)=>({...x,i}))}});
+  for(const b of list)if(b.online)for(const sg of b.state.standby||[])if(!acc.has(sg.acct)){acc.set(sg.acct,[]);
+    gs.push({id:b.id,online:true,standby:1,title:sg.name+' (run by '+b.state.box+')',bulbs:sg.bulbs})}
+  for(let i=gs.length-1;i>=0;i--)if(!gs[i].bulbs.length)gs.splice(i,1);
   if(gs.length<2)gs.forEach(g=>g.title='');
   $('#kn').textContent=list.filter(b=>b.state.knob&&(b.state.bulbs||[]).length)
     .map(b=>b.state.box+"'s knob: "+b.state.knob).join(' · ');
@@ -163,7 +172,7 @@ function update(g,b,k){const c=$('#c'+k);if(!c)return;const live=g.online&&b.onl
   const t=c.querySelector('.tgl');t.textContent=!g.online?'—':b.online?(b.on?'On':'Off'):'Offline';t.disabled=!live;
   const r=c.querySelector('input');r.disabled=!live;if(!busy[k]){r.value=b.bri;c.querySelector('.pct').textContent=b.bri+'%'}}
 function toggle(gi,j){const g=groups[gi],b=g.bulbs[j],on=b.on?0:1;b.on=!!on;update(g,b,gi+'_'+j);send(g.id,{i:b.i,on})}
-function allLights(on){groups.filter(g=>g.online).forEach(g=>send(g.id,{i:'all',on}))}
+function allLights(on){groups.filter(g=>g.online).forEach(g=>g.standby?g.bulbs.forEach(b=>send(g.id,{i:b.i,on})):send(g.id,{i:'all',on}))}
 function slide(gi,j,v){const k=gi+'_'+j;$('#c'+k+' .pct').textContent=v+'%';pend[k]=v;if(!busy[k])flush(gi,j)}
 function flush(gi,j){const k=gi+'_'+j;if(pend[k]==null){busy[k]=0;return}const g=groups[gi],v=+pend[k];pend[k]=null;busy[k]=1;
   send(g.id,{i:g.bulbs[j].i,bri:v});setTimeout(()=>flush(gi,j),300)}
