@@ -496,6 +496,20 @@ static void sendRestartingPage(const char* title, const char* text) {
 
 static void setupUpdateRoutes() {
   g_server.on("/update", HTTP_GET, sendUpdatePage);
+  g_server.on("/api/ota", HTTP_GET, [] {
+    JsonDocument d;
+    d["version"] = FW_VERSION;
+    d["board"] = FW_ENV;
+    d["latest"] = g_otaLatest;
+    d["update_available"] = otaUpdateAvailable();
+    d["auto"] = g_otaAuto;
+    d["status"] = g_otaStatus;
+    d["uptime_s"] = millis() / 1000;
+    d["free_heap"] = ESP.getFreeHeap();
+    String out;
+    serializeJson(d, out);
+    g_server.send(200, "application/json", out);
+  });
   g_server.on("/update/check", HTTP_POST, [] {
     otaCheck();
     g_server.sendHeader("Location", "/update");

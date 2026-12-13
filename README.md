@@ -6,8 +6,19 @@ A small box with a **knob** (and, on the C6 version, a **wireless 3-button remot
 
 | Version | Board | PlatformIO env | What it does |
 |---|---|---|---|
-| **Classic** | ESP32 dev board (ESP32-WROOM) | `esp32dev` | Same as [esp32-for-emily](https://github.com/stormey2010/esp32-for-emily): web page + rotary knob. |
+| **Classic** | ESP32 dev board (ESP32-WROOM) | `esp32dev` | Web page + rotary knob. This is the firmware for **Emily's** box. It replaces [esp32-for-emily](https://github.com/stormey2010/esp32-for-emily): same features, plus updates over Wi-Fi. |
 | **Zigbee remote** | [Seeed XIAO ESP32C6](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) | `xiao-esp32c6` | Everything above, **plus** the [MOES 3-button Zigbee scene remote](https://moeshouse.com/products/moes-zigbee-wireless-scene-switch-3-gang-9-actions-magnetic-remote) (Tuya TS0043). The C6 talks Zigbee to the remote directly, so no hub is needed. |
+
+**Which box runs what**
+
+| Box | Board | Firmware (PlatformIO env) | Release file |
+|---|---|---|---|
+| Emily | ESP32 dev board (ESP32-WROOM) | `esp32dev` | `firmware-esp32dev.bin` |
+| Kim & Chris | Seeed XIAO ESP32C6 + MOES remote | `xiao-esp32c6` | `firmware-xiao-esp32c6.bin` |
+
+Every box checks this repo's GitHub Releases once a day and installs the file for its own board, so one release updates every house.
+
+> **Moving Emily's box over from esp32-for-emily:** flash `esp32dev` over USB **once** (section 4 or 12). Her Wi-Fi, AiDot login, bulbs and knob settings are kept, because the settings format and flash layout are the same. From then on it updates itself.
 
 **Contents**
 1. [Shopping list](#1-shopping-list)
@@ -21,6 +32,7 @@ A small box with a **knob** (and, on the C6 version, a **wireless 3-button remot
 9. [Firmware updates](#9-firmware-updates)
 10. [Troubleshooting](#10-troubleshooting)
 11. [Technical details](#11-technical-details)
+12. [Command-line guide (for scripts and AI agents)](#12-command-line-guide-for-scripts-and-ai-agents)
 
 ---
 
@@ -309,7 +321,10 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 | `POST /api/refresh` | re-download the bulb list from the AiDot cloud |
 | `GET /api/knob` | what the knob controls, its last input, and the count of ignored noise steps |
 | `GET /api/remote` | (C6) Zigbee status, paired remotes, last button press |
-| `POST /update/upload` | install a firmware `.bin` (multipart form field `fw`) |
+| `GET /api/ota` | firmware `version`, `board`, `latest` on GitHub, `update_available`, `auto`, `status`, `uptime_s`, `free_heap` |
+| `POST /update/check` | ask GitHub for the latest release now |
+| `POST /update/install` | download and install the latest release now (restarts) |
+| `POST /update/upload` | install a firmware `.bin` (multipart form field `fw`; restarts) |
 
 `i` is the bulb's position in the list, starting at 0.
 
@@ -359,6 +374,96 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 
 - Up to 12 bulbs and 8 remotes. On/off and brightness only (no colour or effects, on purpose).
 - The Zigbee remote code follows the ZHA/zha-quirks protocol and compiles against the Espressif Zigbee SDK, but it hasn't been tested with a physical TS0043 yet. The serial monitor shows `[zigbee]` and `[remote]` lines for joins and presses.
+
+## 12. Command-line guide (for scripts and AI agents)
+
+Everything below works from a terminal without the Arduino IDE or VS Code. It only needs Python 3 and PlatformIO Core.
+
+### Install the tools
+
+```bash
+python3 -m pip install --user platformio   # or: pipx install platformio
+pio --version                              # PlatformIO Core 6.x
+```
+
+The `xiao-esp32c6` env uses the [pioarduino](https://github.com/pioarduino/platform-espressif32) platform (pinned in `platformio.ini`). It downloads itself on the first build. That first build makes a Python virtualenv in `~/.platformio/penv` using `python3 -m venv`. If that fails ("ensurepip is not available"), install `python3-venv`, or create it yourself with `virtualenv ~/.platformio/penv && ~/.platformio/penv/bin/pip install platformio`.
+
+### Build
+
+Run these from the repo root:
+
+```bash
+pio run -e esp32dev        # Emily / classic ESP32  -> .pio/build/esp32dev/firmware.bin
+pio run -e xiao-esp32c6    # Kim & Chris / XIAO C6  -> .pio/build/xiao-esp32c6/firmware.bin
+pio run                    # default env (esp32dev)
+```
+
+A build is good when it ends with `[SUCCESS]`. Check `Flash:` in the output: the app partition is 1.9 MB, so stay under ~95%.
+
+Local builds report version `dev`. To embed a version, set `PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"v1.2.3\"'`.
+
+### Flash over USB (first install, or a board that won't boot)
+
+```bash
+pio device list                                      # find the port, e.g. /dev/ttyUSB0, /dev/ttyACM0, COM5
+pio run -e esp32dev -t upload --upload-port /dev/ttyUSB0
+pio run -e xiao-esp32c6 -t upload --upload-port /dev/ttyACM0
+pio device monitor -b 115200 -p /dev/ttyUSB0        # serial log (Ctrl+C to quit)
+```
+
+- An upload writes the bootloader, partition table and app. **Settings stored on the board are kept.**
+- To wipe the whole flash (settings too) before uploading: `pio run -e <env> -t erase`.
+- If it can't connect, put the board into download mode and retry: XIAO, hold **B** while plugging in USB; classic ESP32, hold **BOOT** while it says "Connecting…".
+- The serial log prints the IP address (`[wifi] connected, IP …`), the firmware version (`[ota] firmware …`), and lines tagged `[bulb name]`, `[knob]`, `[zigbee]`, `[remote]` and `[ota]`.
+
+### Update over Wi-Fi (no cable)
+
+The board has to be reachable on its LAN, at `http://<ip>` or `http://aidot.local`.
+
+```bash
+IP=192.168.1.57
+
+# what is it running?
+curl -s http://$IP/api/ota
+# {"version":"v1.0.1","board":"esp32dev","latest":"v1.0.2","update_available":true,...}
+
+# push a local build (checks the image, installs, restarts in ~1 s)
+curl -fsS -F "fw=@.pio/build/esp32dev/firmware.bin" http://$IP/update/upload -o /dev/null && echo installed
+
+# or make it pull the latest GitHub release right now
+curl -fsS -X POST http://$IP/update/check   -o /dev/null
+curl -fsS -X POST http://$IP/update/install -o /dev/null
+
+# wait for it to come back, then confirm the version
+sleep 30; curl -s http://$IP/api/ota
+```
+
+- **Upload the right file for the board:** `esp32dev` to Emily's ESP32, `xiao-esp32c6` to the XIAO. A file for the wrong chip is refused (`/update/upload` returns HTTP 500) and nothing changes.
+- **A new firmware is on probation for 60 s.** If it crashes or reboots in that time, the board rolls back to the previous firmware by itself. So after an update, check `/api/ota` and make sure `uptime_s` gets past 60 on the new `version`.
+- The upload works in setup / safe mode too, as long as you can reach the board. In setup mode, join its `ESP32` Wi-Fi and use IP `192.168.4.1`.
+
+### Publish a release (updates every box within a day)
+
+```bash
+git tag v1.0.2 && git push origin v1.0.2               # triggers .github/workflows/release.yml
+# or, without a local tag:
+gh workflow run release.yml -f tag=v1.0.2
+
+gh run watch                                           # follow the build
+gh release view v1.0.2                                 # should list 4 firmware-*.bin files
+```
+
+- Tags must look like `vX.Y.Z` and be higher than the last release. Boards never move to a lower version.
+- Boards install it at their next daily check, once the knob and remote have been idle for 5 minutes. To make one board install it now, `POST /update/install`.
+- Boards flashed with a local `dev` build don't auto-update; use `/update/install` or `/update/upload`.
+
+### Before you push code: checklist
+
+1. `pio run -e esp32dev && pio run -e xiao-esp32c6`: both must say `[SUCCESS]`, with no new warnings.
+2. Don't commit secrets. Wi-Fi and AiDot logins are only ever entered on the device's setup page, never in code or `platformio.ini`.
+3. Keep `esp32dev` behaving the same for Emily. The Zigbee/remote code sits behind `#if HAS_ZIGBEE_REMOTE`, which is only on for the C6 build.
+4. Don't change the `nvs` partition or the settings key names (`aidot`, `knob`, `remote`, `ota`, `zb` namespaces), or boards in the field lose their settings on update.
+5. Bump the version tag to release.
 
 ## Credits
 
