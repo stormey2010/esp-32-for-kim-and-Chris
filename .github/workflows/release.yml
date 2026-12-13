@@ -1,5 +1,5 @@
 # Builds the firmware for every board and publishes a GitHub Release.
-# The ESP32s check this repo's latest release once a day and update themselves.
+# The ESP32s check this repo's latest release (one box per home, every 5 minutes) and update themselves.
 #
 #   Make a release:  git tag v1.0.1 && git push origin v1.0.1
 #   (or GitHub > Releases > "Draft a new release" > new tag v1.0.1 > Publish)
