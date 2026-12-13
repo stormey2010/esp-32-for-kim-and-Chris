@@ -506,6 +506,7 @@ function otaCheck(b){
 function otaRunCheck(b){const before=b.ota.latest;b.ota.lastOk=otaCheck(b);b.ota.lastCheck=now||1;b.ota.checkAt=0;if(b.ota.lastOk&&b.ota.latest!==before)b.helloAt=now;return b.ota.lastOk}
 function otaPeerKnows(b,tag){
  if(!tag||!newer(tag,b.ota.latest||b.fw))return;
+ if(tag===b.ota.peerTag)return;b.ota.peerTag=tag; // look once per tag (GitHub: 60 checks/hour per home)
  let t=now;if(b.ota.lastCheck&&now-b.ota.lastCheck<60000)t=b.ota.lastCheck+60000;
  if(!b.ota.checkAt||b.ota.checkAt>t){b.ota.checkAt=t;}
 }

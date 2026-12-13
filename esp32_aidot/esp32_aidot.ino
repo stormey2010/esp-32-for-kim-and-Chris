@@ -700,7 +700,8 @@ static void setupUpdateRoutes() {
     g_server.send(200, "application/json", out);
   });
   g_server.on("/update/check", HTTP_POST, [] {
-    otaRunCheck();
+    // Pressing the button repeatedly only asks GitHub once every 10 s.
+    if (!g_otaLastCheckMs || millis() - g_otaLastCheckMs > 10000) otaRunCheck();
     g_server.sendHeader("Location", "/update");
     g_server.send(303, "text/plain", "");
   });
@@ -890,7 +891,13 @@ void handleRemoteState() {
 #endif  // HAS_ZIGBEE_REMOTE
 
 static void handleRefresh() {
-  bool ok = syncFromCloud();
+  // Don't log in to AiDot again and again if the button is pressed repeatedly.
+  static uint32_t lastMs = 0;
+  bool ok = g_bulbCount > 0;
+  if (!lastMs || millis() - lastMs > 30000) {
+    lastMs = millis() | 1;
+    ok = syncFromCloud();
+  }
   JsonDocument d;
   d["ok"] = ok;
   d["status"] = g_status;

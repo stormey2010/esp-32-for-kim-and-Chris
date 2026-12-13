@@ -123,6 +123,11 @@ static bool otaCheck() {
     http.end();
     return true;
   }
+  if (code == 403 || code == 429) {  // GitHub's limit for this home's internet address
+    g_otaStatus = "GitHub says too many checks from this internet address; will retry in 15 min";
+    http.end();
+    return false;
+  }
   if (code != 200) {
     g_otaStatus = "GitHub check failed (HTTP " + String(code) + ")";
     http.end();
@@ -165,8 +170,13 @@ static bool otaRunCheck() {
 
 // Another box in the home says `tag` is out. If that's news to us, check GitHub soon
 // (each board needs its own file from the release).
+static String g_otaPeerTag;  // last release a peer told us about that we went to look for
 static void otaPeerKnowsRelease(const String& tag) {
   if (!tag.length() || !otaIsNewer(tag, g_otaLatest.length() ? g_otaLatest : String(FW_VERSION))) return;
+  // Look once per tag. If GitHub doesn't show it (e.g. the release was deleted but another box
+  // still remembers it), don't ask again on every hello: GitHub allows a home only 60 checks an hour.
+  if (tag == g_otaPeerTag) return;
+  g_otaPeerTag = tag;
   const uint32_t now = millis();
   uint32_t at = now;  // at most one check a minute, however many hellos arrive
   if (g_otaLastCheckMs && now - g_otaLastCheckMs < 60000) at = g_otaLastCheckMs + 60000;
