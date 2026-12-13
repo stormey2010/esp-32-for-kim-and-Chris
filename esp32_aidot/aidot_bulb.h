@@ -61,6 +61,7 @@ struct Bulb {
   int8_t wantOn = -1;   // -1 = nothing to deliver
   int8_t wantDim = -1;  // -1 = brightness not part of the command
   uint32_t wantSince = 0, checkAt = 0, askedAt = 0;
+  uint32_t sentMs = 0;  // when we last sent a command (0 = never)
   bool asked = false;
   bool tookIt = false;  // the bulb reported the wanted state at some point after the send
   uint8_t resends = 0;
@@ -232,8 +233,18 @@ static void bulbHandleMessage(Bulb& b, const char* json, size_t len) {
   if (asc) b.asc = asc;
   JsonVariant attr = p["attr"];
   if (attr.is<JsonObject>()) {
-    if (!attr["OnOff"].isNull()) b.on = b.repOn = attr["OnOff"].as<int>() != 0;
-    if (!attr["Dimming"].isNull()) b.dim = b.repDim = constrain(attr["Dimming"].as<int>(), 0, 100);
+    // For 2 s after we send a command, a report may be late (from before the command) or caught
+    // mid-fade. It still counts for the delivery check, but doesn't change the brightness the knob
+    // continues from; otherwise the next turn could start from a wrong level and go the wrong way.
+    const bool settling = b.sentMs && millis() - b.sentMs < 2000;
+    if (!attr["OnOff"].isNull()) {
+      b.repOn = attr["OnOff"].as<int>() != 0;
+      if (!settling) b.on = b.repOn;
+    }
+    if (!attr["Dimming"].isNull()) {
+      b.repDim = constrain(attr["Dimming"].as<int>(), 0, 100);
+      if (!settling) b.dim = b.repDim;
+    }
     if (!attr["OnOff"].isNull() || !attr["Dimming"].isNull()) {
       b.reportMs = millis() | 1;
       // Once the bulb has shown our command, it was delivered. A different state reported later
@@ -326,6 +337,7 @@ static bool bulbSendWant(Bulb& b) {
   b.on = b.wantOn;
   if (b.wantDim >= 0) b.dim = b.wantDim;
   b.checkAt = (millis() + 1500) | 1;
+  b.sentMs = millis() | 1;
   b.asked = false;
   b.tookIt = false;
   return true;
@@ -369,6 +381,10 @@ static void bulbDeliveryLoop(Bulb& b, uint32_t now) {
   const bool fresh = b.reportMs && (int32_t)(b.reportMs - b.askedAt) >= 0;
   const bool match = b.tookIt || bulbReportMatchesWant(b);
   if (!fresh || match || b.resends >= 2) {  // confirmed, can't tell, or tried enough
+    if (fresh && !match) {  // gave up: show what the bulb really is doing
+      b.on = b.repOn;
+      b.dim = b.repDim;
+    }
     b.wantOn = -1;
     return;
   }

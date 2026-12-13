@@ -232,7 +232,9 @@ static void knobButtonTask(void*) {
         // guard), or if the knob is being turned (cheap knobs jiggle the switch).
         const bool tooSoon =
             !waitingSecond && lastFireMs && now - lastFireMs < (uint32_t)g_knobGuardMs;
-        const bool turning = lastTurnUs && esp_timer_get_time() - lastTurnUs < 150000;
+        // ...or the knob is resting between two clicks, i.e. it's in the middle of being turned.
+        const bool midTurn = g_encAcc != 0;
+        const bool turning = (lastTurnUs && esp_timer_get_time() - lastTurnUs < 400000) || midTurn;
         ignoring = tooSoon || turning;
       } else if (ignoring) {  // ---- released an ignored press
         ignoring = false;
@@ -404,7 +406,14 @@ static void knobLoop() {
   if (delta) {
     int t[MAX_BULBS];
     int n = knobTargets(t);
-    if (now - g_knobLastTurnMs > 1000) g_knobLevel = knobCurrentLevel(t, n);  // resync
+    // After a pause, start from the bulbs' real level (it may have been changed elsewhere). If
+    // none of them is reachable right now (a short Wi-Fi drop), keep the knob's own last level
+    // instead of treating the light as off.
+    if (now - g_knobLastTurnMs > 1000) {
+      bool anyOnline = false;
+      for (int i = 0; i < n; i++) anyOnline |= g_bulbs[t[i]].online;
+      if (anyOnline) g_knobLevel = knobCurrentLevel(t, n);
+    }
     g_knobLastTurnMs = g_knobLastUseMs = now;
     if (g_knobLevel == 0) {
       if (g_knob.turnOn && delta > 0) g_knobLevel = constrain(delta, 1, 100);

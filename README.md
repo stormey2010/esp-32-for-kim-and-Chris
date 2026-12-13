@@ -377,7 +377,8 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 Cheap knobs can register steps nobody made, so the firmware filters them out:
 - A single backwards step in the middle of a fast spin is ignored (contact bounce).
 - Turns while you're pressing the knob, and for 0.1 s after you let go, are ignored, because pushing it often rocks the shaft by a click.
-- Presses while you're turning are ignored, and the switch has to stay steady for 30 ms to count as a press.
+- Presses while you're turning are ignored (until 0.4 s after the last click, or while the knob sits between two clicks), and the switch has to stay steady for 30 ms to count as a press. A stray click would otherwise switch the light off, so the next turn up would bring it back at 2% and look like it went the wrong way.
+- The knob never starts from a wrong level: if the light drops off Wi-Fi for a moment it keeps its own last level, and a late brightness report from the bulb in the 2 s after a command is ignored.
 - Turning is read by an interrupt and the button by its own task, so no input is lost while the ESP32 is busy talking to bulbs.
 
 ### Every command is double-checked

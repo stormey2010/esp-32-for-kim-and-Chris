@@ -267,7 +267,7 @@ function bulbConnect(b,c){
  const bl=bulb(c.id);
  log(b,'','['+bl.name+'] connecting');
  if(!(bl.powered&&W.router&&now>=bl.bootUntil)){bulbDisconnect(b,c,'connect failed');log(b,'w','['+bl.name+'] connect failed');return}
- c.online=true;c.epoch=bl.epoch;c.retryDelay=5000;c.ping=0;c.lastPing=now;c.on=bl.on;c.dim=bl.dim;c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;
+ c.online=true;c.epoch=bl.epoch;c.retryDelay=5000;c.ping=0;c.lastPing=now;c.on=bl.on;c.dim=bl.dim;c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;c.sentMs=0;
  log(b,'g','['+bl.name+'] logged in ('+(bl.on?'on '+bl.dim+'%':'off')+')');
 }
 function sendToBulb(b,c,kind,payload){ // returns false if the write fails (connection reset)
@@ -286,13 +286,13 @@ function sendToBulb(b,c,kind,payload){ // returns false if the write fails (conn
  return true;
 }
 const wantMatches=c=>c.repOn===(c.wantOn===1)&&(c.wantDim<0||!c.wantOn||Math.abs(c.repDim-c.wantDim)<=1);
-function report(b,c,bl){c.on=bl.on;c.dim=bl.dim;c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;c.ping=0;if(c.wantOn>=0&&c.checkAt&&wantMatches(c))c.tookIt=true}
+function report(b,c,bl){const settling=c.sentMs&&now-c.sentMs<2000;if(!settling){c.on=bl.on;c.dim=bl.dim}c.repOn=bl.on;c.repDim=bl.dim;c.reportMs=now;c.ping=0;if(c.wantOn>=0&&c.checkAt&&wantMatches(c))c.tookIt=true}
 function bulbNotify(bl){ // a bulb tells every connected box its new state
  for(const b of BOXES){const c=b.conns.find(x=>x.id===bl.id);if(c&&c.online&&boxOnWifi(b)&&c.epoch===bl.epoch){report(b,c,bl);pkt(bl,b,'var(--wifi)',300)}}
 }
 function bulbSendWant(b,c){
  if(!sendToBulb(b,c,'set',{on:c.wantOn,dim:c.wantDim>=0?c.wantDim:null}))return false;
- c.on=!!c.wantOn;if(c.wantDim>=0)c.dim=c.wantDim;c.checkAt=now+C.CHECK1;c.asked=false;c.tookIt=false;return true;
+ c.on=!!c.wantOn;if(c.wantDim>=0)c.dim=c.wantDim;c.checkAt=now+C.CHECK1;c.sentMs=now||1;c.asked=false;c.tookIt=false;return true;
 }
 function bulbSet(b,c,onOff,dim){ // mirrors bulbSet(): -1 = leave
  if(onOff<0&&dim<0)return false;
@@ -313,6 +313,7 @@ function deliveryLoop(b,c){
  const fresh=c.reportMs&&c.reportMs>=c.askedAt;
  const match=c.tookIt||wantMatches(c);
  if(!fresh||match||c.resends>=2){
+  if(fresh&&!match){c.on=c.repOn;c.dim=c.repDim}
   if(!fresh)log(b,'w','['+name+'] no answer to the delivery check (command may be lost)');
   else if(!match)log(b,'w','['+name+'] still not right after 2 resends, giving up');
   c.wantOn=-1;return;
@@ -380,7 +381,7 @@ function buttonTask(){ // every 5 ms, for every box (knobButtonTask)
    if(s.stable){
     s.pressedAt=t;s.holdFired=false;
     const tooSoon=!s.waiting&&s.lastFire&&t-s.lastFire<k.set.guard;
-    const turning=k.lastDetentRt&&t-k.lastDetentRt<150;
+    const turning=k.lastDetentRt&&t-k.lastDetentRt<400;
     s.ignoring=tooSoon||turning;
     if(s.ignoring)k.ignoredWhy=tooSoon?'click guard':'knob was turning';
    }else if(s.ignoring){s.ignoring=false;k.queue.push({e:'ignored',why:k.ignoredWhy})}
@@ -429,7 +430,7 @@ function knobLoop(b){
  const d=k.pending;k.pending=0;
  if(d){
   const t=knobTargets(b);
-  if(now-k.lastTurn>C.RESYNC)k.level=level(t);
+  if(now-k.lastTurn>C.RESYNC&&t.some(c=>c.online))k.level=level(t); // offline for a moment: keep the knob's own level
   k.lastTurn=k.lastUse=now;
   if(k.level===0){if(k.set.turnOn&&d>0)k.level=Math.max(1,Math.min(100,d))}
   else k.level=Math.max(1,Math.min(100,k.level+d));
