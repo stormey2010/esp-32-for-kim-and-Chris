@@ -75,7 +75,10 @@ static String cloudErrorText(JsonDocument& doc) {
 static bool cloudRequest(const String& url, const String* postBody, const String& token,
                          JsonDocument& filter, JsonDocument& out, int& httpCode, String& err) {
   WiFiClientSecure tls;
-  tls.setInsecure();  // password is RSA-encrypted anyway; avoids shipping a CA bundle
+  // Check the server's certificate (the same built-in CA list as updates and remote access; the
+  // AiDot servers use DigiCert). The password is RSA-encrypted, but that encrypted blob is itself
+  // enough to log in, so it must only ever go to the real AiDot server.
+  tls.useBuiltinCACertBundle();
   HTTPClient http;
   http.useHTTP10(true);  // no chunked encoding, so we can stream-parse the body
   http.setTimeout(15000);

@@ -451,9 +451,9 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 | Request | Does |
 |---|---|
 | `GET /api/state` | `box` (this box's name), `acct` (short fingerprint of its AiDot account, used to group boxes; not the email), `peers` (other boxes in the home: `name`, `ip`, `host`, `board`, `version`) and `bulbs`: `id`, `name`, `online`, `on`, `bri` (1–100) |
-| `GET/POST /api/set?i=0&on=1` | bulb 0 on (`on=0` = off) |
-| `GET/POST /api/set?i=0&bri=40` | bulb 0 to 40% (also turns it on) |
-| `GET/POST /api/set?i=all&on=0` | every bulb off |
+| `POST /api/set?i=0&on=1` | bulb 0 on (`on=0` = off) |
+| `POST /api/set?i=0&bri=40` | bulb 0 to 40% (also turns it on) |
+| `POST /api/set?i=all&on=0` | every bulb off |
 | `POST /api/refresh` | re-download the bulb list from the AiDot cloud |
 | `GET /api/knob` | what the knob controls, its last input, and the count of ignored noise steps |
 | `GET /api/remote` | (C6) Zigbee status, paired remotes, last button press |
@@ -465,11 +465,11 @@ The board's own LEDs are kept off. The red power LED on classic ESP32 boards is 
 
 `i` is the bulb's position in the list, starting at 0.
 
-The other boxes in the home may call `/api/state` and `/api/set` from their own pages (CORS is allowed only for their addresses).
+The other boxes in the home may call `/api/state` and `/api/set` from their own pages (CORS is allowed only for their addresses). `/api/set` only takes POST (`curl -X POST 'http://emily.local/api/set?i=all&on=0'`), so another website can't switch lights with a plain link. The shared page and the dashboard send each light's commands to a box that can reach it right now.
 
 ### Home group (boxes finding each other)
 
-Every 20 s each box broadcasts a one-line JSON "hello" to UDP port **46667** on its Wi-Fi: `{"app":"aidot-knob","t":"hi","id":"<MAC>","name":"Kim","host":"kim","env":"xiao-esp32c6","ver":"v1.0.3","latest":"v1.0.3"}`. A box that hasn't said hello for 75 s is dropped. The online box with the lowest `id` polls GitHub every 5 minutes. When any box hears a `latest` newer than it knows, it checks GitHub itself (at most once a minute) and installs its own board's file. `"t":"go"` (sent by **Update all**) makes every box install now. A forged packet can only make a box check GitHub or install the newest real release from this repo.
+Every 20 s each box broadcasts a one-line JSON "hello" to UDP port **46667** on its Wi-Fi: `{"app":"aidot-knob","t":"hi","id":"<MAC>","name":"Kim","host":"kim","env":"xiao-esp32c6","ver":"v1.0.3","latest":"v1.0.3"}`. A box that hasn't said hello for 75 s is dropped. The online box with the lowest `id` polls GitHub every 5 minutes. When any box hears a `latest` newer than it knows, it checks GitHub itself (at most once a minute) and installs its own board's file. `"t":"go"` (sent by **Update all**) makes every box install now. `"t":"bc","b":["<bulb id>",…]` means "I just changed these lights": a box on the same AiDot account that's connected to them asks them for their state 0.7 s later, so its page, knob and remote never work from an old state. A forged packet can only make a box check GitHub, install the newest real release from this repo, or ask a bulb for its state.
 
 The lead box (the online box with the lowest `id`) also adds the mDNS name `lights` for itself, 5 s after becoming the lead, and removes it when another box takes over that role. So `http://lights.local` always reaches a running box.
 
@@ -480,13 +480,13 @@ The lead box (the online box with the lowest `id`) also adds the mDNS name `ligh
 | Cloud login | `POST https://prod-{us,eu,jp}-api.arnoo.com/v35/users/loginWithFreeVerification`, with the password RSA-PKCS#1 v1.5-encrypted using AiDot's public key |
 | Bulb list | `GET /houses`, then `GET /devices?houseId=…`. Keeps lights that have an `aesKey`. The list is saved in flash. |
 | Find bulbs | AES-256-ECB JSON `devDiscoveryReq` broadcast to UDP port 6666. Bulbs reply with their device ID. |
-| Control | TCP port 10000. Frame = `0x1EED`, int16 type, int32 length, then AES-128-ECB(JSON). `loginReq` first, then `setDevAttrReq {"OnOff":0/1,"Dimming":1–100}`, confirmed with `getDevAttrReq`. Pings every 30 s; reconnects automatically. |
+| Control | TCP port 10000. Frame = `0x1EED`, int16 type, int32 length, then AES-128-ECB(JSON). `loginReq` first, then `setDevAttrReq {"OnOff":0/1,"Dimming":1–100}`, confirmed with `getDevAttrReq`. Every 20 s it asks each bulb for its state (`getDevAttrReq`), which keeps the connection alive and catches changes made from the AiDot app. A bulb that drops off (e.g. switched off at the wall) is retried after 5, 10 and 20 s, then as soon as it answers the discovery broadcast (sent every 15 s while a bulb is offline), with a 2-minute backup retry. |
 
 ### Zigbee remote (ported from Home Assistant ZHA + [zha-quirks](https://github.com/zigpy/zha-device-handlers) `tuya/ts0043.py`)
 
 | Step | Protocol |
 |---|---|
-| Network | The C6 is the Zigbee **coordinator** (Espressif Zigbee SDK / ZBOSS). It uses channel 15, 20 or 25, between Wi-Fi channels 1/6/11. Wi-Fi and Zigbee share the radio through ESP-IDF coexistence. |
+| Network | The C6 is the Zigbee **coordinator** (Espressif Zigbee SDK / ZBOSS). It uses channel 15, 20 or 25, between Wi-Fi channels 1/6/11. Wi-Fi and Zigbee share the radio through ESP-IDF coexistence, so on the C6 Wi-Fi power saving stays on (Zigbee can only listen while Wi-Fi isn't using the radio). The classic boards turn it off for the fastest replies. |
 | Join | The Tuya "magic spell": a Basic-cluster read of attributes `0x0004, 0x0000, 0x0001, 0x0005, 0x0007, 0xFFFE`. Then On/Off attribute `0x8004` is set to `1` (event mode). |
 | Press | Tuya command `0xFD` on the On/Off cluster (`0x0006`). The source endpoint is the button (1–3), and payload byte 0 is `0` single, `1` double, `2` hold. The ESP32 replies with a ZCL Default Response and drops repeated sequence numbers. Standard On/Off/Toggle commands count as a single press. |
 

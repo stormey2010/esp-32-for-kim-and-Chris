@@ -6,6 +6,10 @@
 //    If that box goes offline, the next one takes over within about a minute.
 //  - That same box also answers as http://lights.local, so one bookmark always reaches a box
 //    that's running. Each box still only controls its own lights.
+//  - When a box changes a light it tells the others ("bc" message with the bulb ids). A box on the
+//    same AiDot account that's connected to that light then asks it for its new state, so its page,
+//    knob and remote don't act on an old one (Kim's remote toggling Chris's light after Chris's knob
+//    turned it off, say).
 //  - Every box serves the same lights page: all boxes, grouped by AiDot account (e.g. Kim & Chris
 //    share one account, Emily has her own).
 #pragma once
@@ -17,6 +21,7 @@
 #include <esp_mac.h>
 #include <mdns.h>
 
+#include "aidot_bulb.h"
 #include "ota.h"
 
 static const uint16_t HOME_PORT = 46667;
@@ -43,6 +48,8 @@ static const char* LIGHTS_HOSTNAME = "lights";
 static void homeLightsName();
 static bool g_homeUp = false;
 static uint32_t g_homeHelloAt = 0;
+static uint32_t g_homeChanged = 0;  // bulbs (bit per index) changed here, not yet told to the others
+static uint32_t g_homeChangedSentMs = 0;
 
 // The XIAO ESP32-C6 build is Kim's box; the others are named on the Settings page.
 static String homeDefaultName() {
@@ -157,12 +164,44 @@ static bool homeOriginAllowed(const String& origin) {
   return false;
 }
 
+static void homeBulbCommanded(const Bulb& b) {
+  const int i = &b - g_bulbs;
+  if (i >= 0 && i < 32) g_homeChanged |= 1u << i;
+}
+
+// Tell the other boxes which bulbs we just changed. At most ~3 messages a second while the knob spins.
+static void homeSendChanged() {
+  if (!g_homeChanged || !g_homeUp || millis() - g_homeChangedSentMs < 300) return;
+  if (!homePeerCount()) {
+    g_homeChanged = 0;
+    return;
+  }
+  JsonDocument d;
+  d["app"] = "aidot-knob";
+  d["t"] = "bc";
+  d["id"] = g_boxId;
+  JsonArray a = d["b"].to<JsonArray>();
+  for (int i = 0; i < g_bulbCount; i++)
+    if (g_homeChanged >> i & 1) a.add(g_bulbs[i].cfg.id);
+  g_homeChanged = 0;
+  g_homeChangedSentMs = millis();
+  String s;
+  serializeJson(d, s);
+  g_homeUdp.beginPacket(IPAddress(255, 255, 255, 255), HOME_PORT);
+  g_homeUdp.write((const uint8_t*)s.c_str(), s.length());
+  g_homeUdp.endPacket();
+}
+
 static void homeHandlePacket(const char* buf, IPAddress from) {
   JsonDocument d;
   if (deserializeJson(d, buf)) return;
   if (String(d["app"] | "") != "aidot-knob") return;
   const String id = d["id"] | "";
   if (id.length() != 12 || id == g_boxId) return;
+  if (String(d["t"] | "") == "bc") {  // a box changed some lights (doesn't count as a hello)
+    for (JsonVariantConst v : d["b"].as<JsonArrayConst>()) bulbPeerChanged(v.as<String>());
+    return;
+  }
 
   Peer* slot = nullptr;
   for (Peer& p : g_peers)
@@ -205,6 +244,7 @@ static void homeLoop() {
     g_homeUp = g_homeUdp.begin(HOME_PORT);
     g_otaIsChecker = homeIsChecker;
     g_otaAnnounce = homeAnnounce;
+    g_bulbOnCommand = homeBulbCommanded;
     g_homeHelloAt = millis();
     if (!g_homeUp) return;
   }
@@ -219,6 +259,7 @@ static void homeLoop() {
     buf[len] = 0;
     homeHandlePacket(buf, g_homeUdp.remoteIP());
   }
+  homeSendChanged();
   if ((int32_t)(millis() - g_homeHelloAt) >= 0) {
     homeSend("hi");
     g_homeHelloAt = millis() + HOME_HELLO_EVERY_MS;

@@ -177,7 +177,7 @@ const rt=()=>performance.now();
 const C={HELLO:20000,PEER_TO:75000,OTA_EVERY:300000,OTA_BACKUP:21600000,OTA_RETRY:900000,OTA_FIRST:60000,
  OTA_IDLE:60000,OTA_BUSY:30000,MARK_GOOD:60000,WIFI_JOIN:20000,WIFI_LOST:120000,PORTAL_IDLE:180000,PORTAL_RETRY:30000,
  CRASH_LIMIT:3,CRASH_FORGET:120000,LIGHTS:5000,MQTT_RETRY:15000,KEEPALIVE:60000,LWT:90000,STATE_EVERY:300000,
- HEARTBEAT:30000,SEND_GAP:100,RESYNC:1000,FOCUS_RESET:30000,CHECK1:1500,CHECK2:1200,GRACE:10000,
+ HEARTBEAT:20000,SEND_GAP:100,RESYNC:1000,FOCUS_RESET:30000,CHECK1:1500,CHECK2:1200,GRACE:10000,
  BUILD:180000,DOWNLOAD:25000,BOOT:1200,JOIN:3000,BULB_BOOT:4000,ZB_UP:2000,LAT:25};
 
 const ACTIONS=[['none','Do nothing'],['toggle','Toggle on / off'],['full','Full brightness'],['night','Night light'],['next','Next bulb'],['allon','All lights on'],['alloff','All lights off']];
@@ -261,7 +261,8 @@ const bulbReach=(c)=>{const bl=bulb(c.id);return bl.powered&&W.router&&now>=bl.b
 // ---------------------------------------------------------------- bulb client (aidot_bulb.h)
 function bulbDisconnect(b,c,why){
  if(c.online)log(b,'w','['+bulb(c.id).name+'] disconnected: '+why);
- c.online=false;c.ping=0;c.nextConnect=now+c.retryDelay;c.retryDelay=Math.min(c.retryDelay*2,60000);
+ // 5, 10, 20 s, then wait for a discovery reply (2 min backup), so a bulb that's off at the wall doesn't stall the box
+ c.online=false;c.ping=0;c.nextConnect=now+(c.retryDelay>20000?120000:c.retryDelay);c.retryDelay=Math.min(c.retryDelay*2,40000);
 }
 function bulbConnect(b,c){
  const bl=bulb(c.id);
@@ -292,7 +293,10 @@ function bulbNotify(bl){ // a bulb tells every connected box its new state
 }
 function bulbSendWant(b,c){
  if(!sendToBulb(b,c,'set',{on:c.wantOn,dim:c.wantDim>=0?c.wantDim:null}))return false;
- c.on=!!c.wantOn;if(c.wantDim>=0)c.dim=c.wantDim;c.checkAt=now+C.CHECK1;c.sentMs=now||1;c.asked=false;c.tookIt=false;return true;
+ c.on=!!c.wantOn;if(c.wantDim>=0)c.dim=c.wantDim;c.checkAt=now+C.CHECK1;c.sentMs=now||1;c.asked=false;c.tookIt=false;
+ // home.h "bc": tell the other boxes; one connected to this bulb asks it for its state 0.7 s later
+ for(const o of BOXES)if(o!==b&&boxOnWifi(o)&&boxOnWifi(b)){const oc=o.conns.find(x=>x.id===c.id);if(oc&&oc.online)oc.peerAskAt=now+700}
+ return true;
 }
 function bulbSet(b,c,onOff,dim){ // mirrors bulbSet(): -1 = leave
  if(onOff<0&&dim<0)return false;
@@ -332,8 +336,9 @@ function bulbsLoop(b){
    if(now-c.lastPing>=C.HEARTBEAT){
     c.lastPing=now;
     if(c.ping>=3){bulbDisconnect(b,c,'not answering pings');continue}
-    c.ping++;sendToBulb(b,c,'ping');
+    c.ping++;sendToBulb(b,c,'get'); // the heartbeat asks for the state (any reply counts)
    }
+   if(c.peerAskAt&&now>=c.peerAskAt){c.peerAskAt=0;sendToBulb(b,c,'get')}
    if(c.online)deliveryLoop(b,c);
   }else if(!tried&&c.hasIp&&b.wifi.up&&now>=c.nextConnect){tried=true;bulbConnect(b,c)}
  }
@@ -342,7 +347,7 @@ function discoveryLoop(b){
  if(!b.wifi.up||!b.conns.length)return;
  if(now>=b.disc.next){
   const anyOff=b.conns.some(c=>!c.online);
-  b.disc.next=now+(b.disc.fast>0?6000:(anyOff?60000:120000));if(b.disc.fast>0)b.disc.fast--;
+  b.disc.next=now+(b.disc.fast>0?6000:(anyOff?15000:120000));if(b.disc.fast>0)b.disc.fast--;
   for(const c of b.conns){const bl=bulb(c.id);if(bl.powered&&W.router&&now>=bl.bootUntil&&!c.online)c.nextConnect=Math.min(c.nextConnect,now+1000)}
  }
 }
@@ -844,9 +849,11 @@ function renderPhone(){
    const boxes=[lead,...alivePeers(lead).filter(boxOnWifi)];
    h=`<div class="bar"><span>lights.local → ${esc(lead.name)}</span><span>${fmt(now)}</span></div><div class="chips">${boxes.map(b=>`<span class="chip on"><i></i>${esc(b.name)}</span>`).join('')}</div>`;
    const acc={};for(const b of boxes)(acc[b.acct]=acc[b.acct]||[]).push(b);
-   for(const a in acc){const bs=acc[a],src=bs[0];
+   for(const a in acc){const bs=acc[a];
     if(Object.keys(acc).length>1)h+=`<p class="grp">${esc(bs.map(b=>b.name).join(' & '))}</p>`;
-    h+=src.conns.map((c,i)=>{const bl=bulb(c.id);return `<div class="pl${c.online&&c.on?' lit':''}${c.online?'':' off'}"><span class="dot"></span><span>${esc(bl.name)}</span><button data-lan="${src.id}:${i}" ${c.online?'':'disabled'}>${c.online?(c.on?c.dim+'%':'Off'):'Offline'}</button></div>`}).join('');
+    // each light through a box that can reach it right now
+    const m=new Map();for(const b of bs)b.conns.forEach((c,i)=>{const k=m.get(c.id);if(!k||(!k.c.online&&c.online))m.set(c.id,{b,c,i})});
+    h+=[...m.values()].map(({b:src,c,i})=>{const bl=bulb(c.id);return `<div class="pl${c.online&&c.on?' lit':''}${c.online?'':' off'}"><span class="dot"></span><span>${esc(bl.name)}</span><button data-lan="${src.id}:${i}" ${c.online?'':'disabled'}>${c.online?(c.on?c.dim+'%':'Off'):'Offline'}</button></div>`}).join('');
    }
    const kn=boxes.map(b=>b.name+"'s knob: "+knobLabel(b));h+=`<p class="note">${esc(kn.join(' · '))}</p>`;
   }

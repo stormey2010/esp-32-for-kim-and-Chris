@@ -443,7 +443,7 @@ static void handleCloudCommand(JsonDocument& d) {
   if (which.length() && (on >= 0 || bri >= 0)) applySet(which, on, bri);
 }
 
-// /api/set?i=<index|all>&on=<0|1>&bri=<1-100>
+// POST /api/set?i=<index|all>&on=<0|1>&bri=<1-100>
 static void handleSet() {
   allowPeerPages();
   const String which = g_server.arg("i");
@@ -1008,7 +1008,8 @@ static void setupRoutes() {
   });
   g_server.on("/reset", HTTP_POST, handleReset);
   g_server.on("/api/state", HTTP_GET, handleState);
-  g_server.on("/api/set", handleSet);  // GET or POST
+  // POST only: a GET could be sent by any website (a hidden image link) without the cross-site check.
+  g_server.on("/api/set", HTTP_POST, handleSet);
   g_server.on("/api/refresh", HTTP_POST, handleRefresh);
   g_server.on("/api/join", HTTP_GET, handleJoin);
   g_server.on("/knob", HTTP_GET, sendKnobPage);
@@ -1054,7 +1055,15 @@ static void setupRoutes() {
 static bool connectWifi() {
   WiFi.setHostname(homeNetworkName().c_str());  // router device list: "Emilys-Box"
   WiFi.mode(WIFI_STA);
+#if HAS_ZIGBEE_REMOTE
+  // The C6 has one radio for Wi-Fi and Zigbee, and Zigbee only gets to listen while Wi-Fi isn't
+  // using it (Espressif's RF coexistence guide). With Wi-Fi power saving off, Wi-Fi keeps the radio
+  // and remote presses get lost, so keep the default power saving. Commands to the bulbs still go
+  // out straight away; only replies wait for the router's next beacon (~0.1-0.3 s).
+  WiFi.setSleep(true);
+#else
   WiFi.setSleep(false);  // much snappier TCP to the bulbs
+#endif
   WiFi.begin(g_cfg.wifiSsid.c_str(), g_cfg.wifiPass.c_str());
   Serial.printf("[wifi] joining '%s'", g_cfg.wifiSsid.c_str());
   const uint32_t start = millis();

@@ -143,10 +143,13 @@ function render(){
     c.innerHTML='<i></i>';c.append(b.state.box||b.id);c.title=b.online?'online':'offline';$('#boxes').append(c)}
   const acc=new Map();
   for(const b of list){const k=b.state.acct||'box:'+b.id;if(!acc.has(k))acc.set(k,[]);acc.get(k).push(b)}
+  // Each light goes through a box that's online and can reach it (boxes on one account share lights).
   const gs=[...acc.values()].map(bs=>{
-    const src=bs.find(b=>b.online)||bs[0];   // control through a box that's online
-    return{id:src.id,online:src.online,title:bs.map(b=>b.state.box).join(' & '),
-      bulbs:(src.state.bulbs||[]).map((x,i)=>({...x,i}))}}).filter(g=>g.bulbs.length);
+    const m=new Map(),score=(b,x)=>(b.online?2:0)+(x.online?1:0);
+    for(const b of bs)(b.state.bulbs||[]).forEach((x,i)=>{const c=m.get(x.id);
+      if(!c||score(b,x)>c.score)m.set(x.id,{...x,online:b.online&&x.online,i,box:b.id,score:score(b,x)})});
+    const src=bs.find(b=>b.online)||bs[0];
+    return{id:src.id,online:bs.some(b=>b.online),title:bs.map(b=>b.state.box).join(' & '),bulbs:[...m.values()]}}).filter(g=>g.bulbs.length);
   if(gs.length<2)gs.forEach(g=>g.title='');
   $('#kn').textContent=list.filter(b=>b.state.knob&&(b.state.bulbs||[]).length)
     .map(b=>b.state.box+"'s knob: "+b.state.knob).join(' · ');
@@ -174,11 +177,11 @@ function update(g,b,k){const c=$('#c'+k);if(!c)return;const live=g.online&&b.onl
   c.querySelector('.name').textContent=b.name;c.classList.toggle('off',!live);c.classList.toggle('lit',live&&b.on);
   const t=c.querySelector('.tgl');t.textContent=!g.online?'—':b.online?(b.on?'On':'Off'):'Offline';t.disabled=!live;
   const r=c.querySelector('input');r.disabled=!live;if(!busy[k]){r.value=b.bri;c.querySelector('.pct').textContent=b.bri+'%'}}
-function toggle(gi,j){const g=groups[gi],b=g.bulbs[j],on=b.on?0:1;b.on=!!on;update(g,b,gi+'_'+j);send(g.id,{i:b.i,on})}
-function allLights(on){groups.filter(g=>g.online).forEach(g=>send(g.id,{i:'all',on}))}
+function toggle(gi,j){const g=groups[gi],b=g.bulbs[j],on=b.on?0:1;b.on=!!on;update(g,b,gi+'_'+j);send(b.box,{i:b.i,on})}
+function allLights(on){groups.forEach(g=>g.bulbs.filter(b=>b.online).forEach(b=>send(b.box,{i:b.i,on})))}
 function slide(gi,j,v){const k=gi+'_'+j;$('#c'+k+' .pct').textContent=v+'%';pend[k]=v;if(!busy[k])flush(gi,j)}
 function flush(gi,j){const k=gi+'_'+j;if(pend[k]==null){busy[k]=0;return}const g=groups[gi],v=+pend[k];pend[k]=null;busy[k]=1;
-  send(g.id,{i:g.bulbs[j].i,bri:v});setTimeout(()=>flush(gi,j),300)}
+  send(g.bulbs[j].box,{i:g.bulbs[j].i,bri:v});setTimeout(()=>flush(gi,j),300)}
 function updateAll(){const on=Object.entries(boxes).filter(([,b])=>b.online);
   if(!on.length){alert('No box is online.');return}
   if(!confirm('Install the newest firmware release on every online box now? Each restarts (about 30 s).'))return;

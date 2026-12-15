@@ -58,7 +58,9 @@ async function poll(){let s;try{s=await getj('/api/state')}catch(e){show('Lost c
  // One section per AiDot account, named after the boxes on it ("Kim & Chris", "Emily").
  const boxes=[{name:s.box,base:'',st:s}].concat(peers.filter(p=>ps[p.ip]).map(p=>({name:p.name,base:'http://'+p.ip,st:ps[p.ip]})));
  const acc=new Map();for(const b of boxes){const k=b.st.acct||'box:'+b.name;if(!acc.has(k))acc.set(k,[]);acc.get(k).push(b)}
- const gs=[...acc.values()].map(bs=>({base:bs[0].base,title:bs.map(b=>b.name).join(' & '),bulbs:bs[0].st.bulbs.map((x,i)=>({...x,i}))})).filter((g,gi)=>!gi||g.bulbs.length);
+ // Each light goes through a box that can reach it right now (boxes on one account share lights).
+ const gs=[...acc.values()].map(bs=>{const m=new Map();for(const b of bs)(b.st.bulbs||[]).forEach((x,i)=>{const c=m.get(x.id);if(!c||(!c.online&&x.online))m.set(x.id,{...x,i,base:b.base})});
+  return{base:bs[0].base,title:bs.map(b=>b.name).join(' & '),bulbs:[...m.values()]}}).filter((g,gi)=>!gi||g.bulbs.length);
  if(gs.length<2)gs.forEach(g=>g.title='');
  const kn=boxes.filter(b=>b.st.knob&&b.st.bulbs.length).map(b=>(boxes.length>1?b.name+"'s knob: ":'Knob controls: ')+b.st.knob);
  $('#kn').textContent=kn.join(' · ');render(gs)}
@@ -71,10 +73,10 @@ function build(gs){list.innerHTML=gs.map((g,gi)=>(g.title?`<h2 class="grp">${esc
 function update(b,k){const c=$('#c'+k);c.querySelector('.name').textContent=b.name;c.classList.toggle('off',!b.online);c.classList.toggle('lit',b.online&&b.on);
  const t=c.querySelector('.tgl');t.textContent=b.online?(b.on?'On':'Off'):'Offline';t.disabled=!b.online;
  const r=c.querySelector('input');r.disabled=!b.online;if(!busy[k]){r.value=b.bri;c.querySelector('.pct').textContent=b.bri+'%'}}
-function toggle(gi,j){const g=groups[gi],b=g.bulbs[j],on=b.on?0:1;b.on=!!on;update(b,gi+'_'+j);api(g.base,`/api/set?i=${b.i}&on=${on}`).then(again)}
-function all(on){Promise.all(groups.filter((g,gi)=>!gi||g.bulbs.length).map(g=>api(g.base,'/api/set?i=all&on='+on))).then(again)}
+function toggle(gi,j){const b=groups[gi].bulbs[j],on=b.on?0:1;b.on=!!on;update(b,gi+'_'+j);api(b.base,`/api/set?i=${b.i}&on=${on}`).then(again)}
+function all(on){Promise.all(groups.flatMap(g=>g.bulbs.filter(b=>b.online).map(b=>api(b.base,`/api/set?i=${b.i}&on=${on}`)))).then(again)}
 function slide(gi,j,v){const k=gi+'_'+j;$('#c'+k+' .pct').textContent=v+'%';pend[k]=v;if(!busy[k])flush(gi,j)}
-function flush(gi,j){const k=gi+'_'+j;if(pend[k]==null){busy[k]=0;return}const v=pend[k],g=groups[gi];pend[k]=null;busy[k]=1;api(g.base,`/api/set?i=${g.bulbs[j].i}&bri=${v}`);setTimeout(()=>flush(gi,j),250)}
+function flush(gi,j){const k=gi+'_'+j;if(pend[k]==null){busy[k]=0;return}const v=pend[k],b=groups[gi].bulbs[j];pend[k]=null;busy[k]=1;api(b.base,`/api/set?i=${b.i}&bri=${v}`);setTimeout(()=>flush(gi,j),250)}
 async function again(){await pollPeers();poll()}
 async function refresh(){const b=$('#rf');b.disabled=true;b.textContent='Syncing…';await api('','/api/refresh');b.disabled=false;b.textContent='Re-sync bulbs from AiDot';sig='';poll()}
 async function loop(){if(!document.hidden)await again();setTimeout(loop,2000)}

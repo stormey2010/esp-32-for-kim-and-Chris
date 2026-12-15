@@ -68,10 +68,14 @@ struct Bulb {
   bool repOn = false;  // last state the bulb itself reported
   int repDim = 0;
   uint32_t reportMs = 0;
+  uint32_t peerAskAt = 0;  // another box changed this bulb: ask for its state then (0 = no)
 };
 
 static Bulb g_bulbs[MAX_BULBS];
 static int g_bulbCount = 0;
+// Called right after this box sends a command to a bulb (home.h tells the other boxes on the same
+// AiDot account, so they ask that bulb for its new state instead of showing an old one).
+static void (*g_bulbOnCommand)(const Bulb& b) = nullptr;
 static uint32_t g_bulbListGen = 0;  // changes whenever the bulb list is (re)loaded
 
 // Does the state the bulb last reported match the command waiting to be confirmed?
@@ -118,8 +122,12 @@ static void bulbDisconnect(Bulb& b, const char* why) {
   b.pingCount = 0;
   b.rx.clear();
   b.rx.shrink_to_fit();
-  b.nextConnectMs = millis() + b.retryDelayMs;
-  b.retryDelayMs = min<uint32_t>(b.retryDelayMs * 2, 60000);
+  // Retry 5 s, 10 s, 20 s later. After that the bulb is probably switched off at the wall: a
+  // connect attempt to it blocks the box for up to 1 s, so wait until it answers the discovery
+  // broadcast (every 15 s while a bulb is offline, see discoveryLoop), with a slow retry as backup
+  // in case the network drops broadcasts.
+  b.nextConnectMs = millis() + (b.retryDelayMs > 20000 ? 120000 : b.retryDelayMs);
+  b.retryDelayMs = min<uint32_t>(b.retryDelayMs * 2, 40000);
 }
 
 static void bulbInit(Bulb& b, const BulbConfig& cfg) {
@@ -340,6 +348,7 @@ static bool bulbSendWant(Bulb& b) {
   b.sentMs = millis() | 1;
   b.asked = false;
   b.tookIt = false;
+  if (g_bulbOnCommand) g_bulbOnCommand(b);
   return true;
 }
 
@@ -394,6 +403,15 @@ static void bulbDeliveryLoop(Bulb& b, uint32_t now) {
   bulbSendWant(b);
 }
 
+// Another box just changed bulb `id`: ask it for its state soon (once it has faded there).
+static void bulbPeerChanged(const String& id) {
+  for (int i = 0; i < g_bulbCount; i++) {
+    Bulb& b = g_bulbs[i];
+    if (b.cfg.id != id || !b.online) continue;
+    b.peerAskAt = (millis() + 700) | 1;
+  }
+}
+
 static void bulbsDisconnectAll() {
   for (int i = 0; i < g_bulbCount; i++) g_bulbs[i].sock.stop();
 }
@@ -410,7 +428,7 @@ static void bulbsLoop() {
         bulbDisconnect(b, "connection closed");
         continue;
       }
-      const uint32_t heartbeat = b.gen1 ? 10000 : 30000;
+      const uint32_t heartbeat = b.gen1 ? 10000 : 20000;
       if (now - b.lastPingMs >= heartbeat) {
         b.lastPingMs = now;
         if (b.pingCount >= 3) {
@@ -418,12 +436,14 @@ static void bulbsLoop() {
           continue;
         }
         b.pingCount++;
-        if (b.gen1) {
-          bulbRequestState(b);
-        } else {
-          bulbSendRaw(b, "{\"service\":\"test\",\"method\":\"pingreq\",\"seq\":\"123456\","
-                         "\"srcAddr\":\"123456\",\"payload\":{}}", 2);
-        }
+        // Ask for the state as the heartbeat (any reply counts): it keeps the connection alive and
+        // also catches changes made by someone else (the AiDot app, Google/Alexa) that the bulb
+        // didn't report by itself.
+        bulbRequestState(b);
+      }
+      if (b.peerAskAt && (int32_t)(now - b.peerAskAt) >= 0) {
+        b.peerAskAt = 0;
+        bulbRequestState(b);
       }
       if (b.online) bulbDeliveryLoop(b, now);
     } else if (b.loggingIn) {
@@ -497,7 +517,7 @@ static void discoveryLoop() {
     discoverySend();
     bool anyOffline = false;
     for (int i = 0; i < g_bulbCount; i++) anyOffline |= !g_bulbs[i].online;
-    uint32_t interval = g_fastDiscoveries > 0 ? 6000 : (anyOffline ? 60000 : 120000);
+    uint32_t interval = g_fastDiscoveries > 0 ? 6000 : (anyOffline ? 15000 : 120000);
     if (g_fastDiscoveries > 0) g_fastDiscoveries--;
     g_nextDiscoveryMs = millis() + interval;
   }
@@ -529,8 +549,9 @@ static void discoveryLoop() {
         if (b.online) bulbDisconnect(b, "IP changed");
         b.retryDelayMs = 5000;
         b.nextConnectMs = millis();
-      } else if (!b.online && !b.loggingIn) {
-        b.nextConnectMs = min(b.nextConnectMs, millis() + 1000);
+      } else if (!b.online && !b.loggingIn) {  // it's there (e.g. switched back on): connect soon
+        const uint32_t soon = millis() + 1000;
+        if ((int32_t)(b.nextConnectMs - soon) > 0) b.nextConnectMs = soon;
       }
     }
   }
