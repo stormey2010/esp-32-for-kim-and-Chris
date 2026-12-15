@@ -44,6 +44,7 @@
 static const uint8_t ZB_LOCAL_EP = 1;
 static const uint16_t ZB_PROFILE_HA = 0x0104;
 static const uint16_t ZB_CLUSTER_BASIC = 0x0000;
+static const uint16_t ZB_CLUSTER_POWER = 0x0001;
 static const uint16_t ZB_CLUSTER_ONOFF = 0x0006;
 static const uint8_t TUYA_CMD_PRESS = 0xFD;  // TuyaSmartRemoteOnOffCluster "press_type"
 // Zigbee channels 15, 20 and 25 sit between Wi-Fi channels 1, 6 and 11. The coordinator picks
@@ -51,13 +52,13 @@ static const uint8_t TUYA_CMD_PRESS = 0xFD;  // TuyaSmartRemoteOnOffCluster "pre
 static const uint32_t ZB_CHANNEL_MASK = (1UL << 15) | (1UL << 20) | (1UL << 25);
 static const uint8_t ZB_PAIR_SECONDS = 180;
 
-enum ZbEventType : uint8_t { ZB_EV_PRESS = 1, ZB_EV_JOINED, ZB_EV_LEFT, ZB_EV_INFO };
+enum ZbEventType : uint8_t { ZB_EV_PRESS = 1, ZB_EV_JOINED, ZB_EV_LEFT, ZB_EV_INFO, ZB_EV_BATTERY };
 enum ZbPress : uint8_t { ZB_SINGLE = 0, ZB_DOUBLE = 1, ZB_HOLD = 2 };
 
 struct ZbEvent {
   uint8_t type;
   uint8_t button;  // 1..4 (= endpoint)
-  uint8_t press;   // ZbPress
+  uint8_t press;   // ZbPress; ZB_EV_BATTERY: percent 0..100
   uint16_t shortAddr;
   uint8_t ieee[8];
   char text[48];  // ZB_EV_INFO: "manufacturer|model"
@@ -170,6 +171,41 @@ static void zbParseBasicReadResponse(const esp_zb_apsde_data_ind_t& ind, const u
   zbPost(e);
 }
 
+// Battery: the remote reports Power Configuration attributes 0x0020 (voltage, 100 mV) and
+// 0x0021 (percent x2) on its own now and then; that's all Home Assistant/ZHA uses (its
+// TuyaNoBindPowerConfigurationCluster never binds or sets up reporting, to save the battery).
+// We also ask once per remote per boot, right after a press while it's awake.
+static void zbParseBattery(const esp_zb_apsde_data_ind_t& ind, const uint8_t* p, int len, bool isReport) {
+  int i = 0;
+  while (i + 3 <= len) {
+    const uint16_t attr = p[i] | (p[i + 1] << 8);
+    i += 2;
+    if (!isReport && p[i++] != 0) continue;  // read response: status, skip failures
+    if (i + 2 > len) break;
+    const uint8_t type = p[i++];
+    if (type != 0x20) break;  // both attributes are uint8
+    const uint8_t v = p[i++];
+    if (attr == 0x0021 && v <= 200) {
+      ZbEvent e = {};
+      e.type = ZB_EV_BATTERY;
+      e.press = (v + 1) / 2;
+      e.shortAddr = ind.src_short_addr;
+      zbIeeeFromShort(ind.src_short_addr, e.ieee);
+      zbPost(e);
+    }
+  }
+}
+
+static void zbAskBattery(uint16_t shortAddr) {
+  static uint16_t asked[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+  static uint8_t next = 0;
+  for (uint16_t a : asked)
+    if (a == shortAddr) return;
+  asked[next++ % 4] = shortAddr;
+  uint8_t rd[] = {0x00, g_zbTsn++, 0x00, 0x21, 0x00};  // Read Attributes 0x0021
+  zbSendZcl(shortAddr, 1, ZB_CLUSTER_POWER, rd, sizeof(rd));
+}
+
 // Every incoming APS data frame passes through here first. Return true = we handled it.
 static bool zbApsIndication(esp_zb_apsde_data_ind_t ind) {
   if (ind.status != 0 || ind.profile_id != ZB_PROFILE_HA || ind.asdu_length < 3) return false;
@@ -192,6 +228,10 @@ static bool zbApsIndication(esp_zb_apsde_data_ind_t ind) {
   if (ind.cluster_id == ZB_CLUSTER_BASIC && !clusterCmd && cmd == 0x01) {
     zbParseBasicReadResponse(ind, payload, plen);
     return false;  // let the stack see it too
+  }
+  if (ind.cluster_id == ZB_CLUSTER_POWER && !clusterCmd && (cmd == 0x01 || cmd == 0x0A)) {
+    zbParseBattery(ind, payload, plen, cmd == 0x0A);
+    return false;  // the stack sends the default response
   }
   if (ind.cluster_id != ZB_CLUSTER_ONOFF || !clusterCmd) return false;
 
@@ -223,6 +263,7 @@ static bool zbApsIndication(esp_zb_apsde_data_ind_t ind) {
   e.shortAddr = ind.src_short_addr;
   zbIeeeFromShort(ind.src_short_addr, e.ieee);
   zbPost(e);
+  zbAskBattery(ind.src_short_addr);
   return true;
 }
 

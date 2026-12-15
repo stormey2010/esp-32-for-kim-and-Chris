@@ -318,6 +318,8 @@ On the [Releases page](../../releases), download `firmware-<your board>.bin`. A 
 
 A paired remote stays paired through restarts and power cuts. You only pair it once.
 
+A Zigbee remote can only be paired to one thing at a time. If it's paired to Home Assistant (ZHA) or another hub, pairing it to the box takes it off that hub. The box handles it the same way Home Assistant's ZHA does (same button and press codes, same reply to each press, same duplicate filtering), so moving it between the two works.
+
 ## 7. Everyday use (cheat sheet)
 
 **Knob**
@@ -364,7 +366,7 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 - **Switch knob to next bulb:** each use moves the knob to the next ticked bulb on its own, then back to all of them. The selected bulb blinks so you can see which one it is. After 30 s without use it goes back to all.
 
 ### Remote (`/remote`, C6 version)
-- Pairing, the list of paired remotes, and the **Live** box.
+- Pairing, the list of paired remotes (with battery level once the remote reports it, usually after the first press since the box restarted), and the **Live** box.
 - For each button × single / double / hold: an **action** (toggle on at 100% / off, toggle keeping brightness, full brightness, night light, brighter +20%, dimmer −20%, on, off, nothing) and **which bulbs** (all, same as the knob, or one specific bulb).
 - **Back to default buttons**, and **Forget all remotes** (starts a new Zigbee network, so every remote has to pair again).
 

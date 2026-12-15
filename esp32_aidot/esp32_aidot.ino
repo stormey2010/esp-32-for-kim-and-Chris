@@ -879,7 +879,7 @@ void sendRemotePage() {
          "document.getElementById('ri').textContent=j.last;"
          "if(j.remotes.length)document.getElementById('rl').replaceChildren(...j.remotes.map(x=>{"
          "const p=document.createElement('p');p.className='hint';"
-         "p.textContent=(x.model||'Zigbee remote')+' · '+x.ieee+' · '+x.seen;return p}))"
+         "p.textContent=(x.model||'Zigbee remote')+' · '+x.ieee+' · '+x.seen+(x.battery>=0?' · battery '+x.battery+'%':'');return p}))"
          "}catch(e){}}r();setInterval(r,1000)</script></main></body></html>");
   g_server.send(200, "text/html", h);
 }
@@ -914,6 +914,7 @@ void handleRemoteState() {
     JsonObject o = a.add<JsonObject>();
     o["ieee"] = r.ieee;
     o["model"] = r.model;
+    o["battery"] = r.battery;
     o["seen"] = r.lastSeenMs ? "used " + String((millis() - r.lastSeenMs) / 1000) + " s ago"
                              : String("not used since restart");
   }

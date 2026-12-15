@@ -48,6 +48,7 @@ struct RemoteDevice {
   String ieee, model;
   uint16_t shortAddr = 0;
   uint32_t lastSeenMs = 0;
+  int8_t battery = -1;  // percent, -1 = not reported yet (not saved)
 };
 static RemoteDevice g_remoteDevs[REMOTE_MAX_DEVICES];
 static int g_remoteDevCount = 0;
@@ -214,6 +215,9 @@ static void remoteLoop() {
         }
         Serial.printf("[remote] %s is a %s\n", ieee.c_str(), m.c_str());
       }
+    } else if (e.type == ZB_EV_BATTERY) {
+      RemoteDevice* r = remoteFindDevice(ieee, e.shortAddr, false);
+      if (r) r->battery = e.press;
     } else if (e.type == ZB_EV_LEFT) {
       for (int i = 0; i < g_remoteDevCount; i++) {
         if (g_remoteDevs[i].ieee != ieee) continue;
