@@ -1,179 +1,142 @@
-// Knob wiring test. Flash this, open the serial monitor (115200), and follow the steps.
-// It uses the same pins and the same decoding as the real firmware (esp32_aidot/knob.h).
-// Your saved Wi-Fi / AiDot settings are NOT erased; re-flash the main firmware afterwards.
+// Knob test: the real knob code from the main firmware, driving a pretend light in the terminal.
+// Flash it, open the serial monitor (115200), turn and press the knob.
+//
+// It includes esp32_aidot/knob.h itself, so the decoding, step sizes, noise filters, click /
+// double-click / hold timing and the saved Knob page settings (reverse, steps, actions...) are
+// exactly what the real box uses. Only the bulb is fake: no Wi-Fi, no lights are touched.
+// Your saved settings are NOT erased; re-flash the main firmware afterwards.
 #include <Arduino.h>
+// Listed here so PlatformIO finds the libraries knob.h (and the bulb code it includes) uses.
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
 
-#if defined(ARDUINO_XIAO_ESP32C6)  // XIAO ESP32C6: D0, D1, D2
-static const int PIN_CLK = 0, PIN_DT = 1, PIN_SW = 2;
-#elif defined(CONFIG_IDF_TARGET_ESP32)
-static const int PIN_CLK = 32, PIN_DT = 33, PIN_SW = 25;
-#else
-static const int PIN_CLK = 4, PIN_DT = 5, PIN_SW = 6;
-#endif
+#include "../../../esp32_aidot/knob.h"
 
-// ---- Encoder (interrupt, quadrature table) ----------------------------------------
-static volatile int8_t g_acc = 0;
-static volatile uint8_t g_prev = 3;
-static volatile int g_detents = 0;     // + = right (clockwise), - = left
-static volatile uint32_t g_edges = 0;  // raw pin changes, for "is anything wired?"
-static volatile uint32_t g_lastDetentMs = 0, g_gapMs = 1000;
+// ---- The pretend light (same rules as knobRunAction / knobLoop in knob.h) -------------
+static bool g_on = true;
+static int g_dim = 50;
+static int g_level = 50;  // what the knob is driving (0 = off), like g_knobLevel
+static uint32_t g_lastTurnMs = 0;
 
-static void IRAM_ATTR encIsr() {
-  static const int8_t T[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
-  uint8_t s = (digitalRead(PIN_CLK) << 1) | digitalRead(PIN_DT);
-  if (s == g_prev) return;
-  g_edges = g_edges + 1;
-  g_acc += T[(g_prev << 2) | s];
-  g_prev = s;
-  if (s == 3) {  // resting position (both high)
-    if (g_acc >= 2 || g_acc <= -2) {
-      uint32_t now = millis();
-      g_gapMs = now - g_lastDetentMs;
-      g_lastDetentMs = now;
-      g_detents += g_acc > 0 ? 1 : -1;
-    }
-    g_acc = 0;
-  }
-}
-
-// ---- Button (polled, debounced) ---------------------------------------------------
-enum Btn { NONE, CLICK, DOUBLE, HOLD };
-static Btn pollButton() {
-  static bool stable = false, raw = false;  // true = pressed
-  static uint32_t rawSince = 0, downAt = 0, lastUp = 0;
-  static bool held = false, waitingDouble = false;
-  uint32_t now = millis();
-  bool r = digitalRead(PIN_SW) == LOW;
-  if (r != raw) { raw = r; rawSince = now; }
-  if (raw != stable && now - rawSince >= 30) {  // 30 ms debounce
-    stable = raw;
-    if (stable) { downAt = now; held = false; }
-    else if (!held) {
-      if (waitingDouble && now - lastUp < 350) { waitingDouble = false; return DOUBLE; }
-      waitingDouble = true; lastUp = now;
-    }
-  }
-  if (stable && !held && now - downAt >= 600) { held = true; waitingDouble = false; return HOLD; }
-  if (!stable && waitingDouble && now - lastUp >= 350) { waitingDouble = false; return CLICK; }
-  return NONE;
-}
-
-// ---- Output helpers ---------------------------------------------------------------
-static int g_pct = 50;
-static void printBar(const char* what) {
+static void show(const String& what) {
   char bar[21];
-  int n = g_pct / 5;
+  const int n = g_on ? (g_dim + 4) / 5 : 0;
   for (int i = 0; i < 20; i++) bar[i] = i < n ? '#' : '.';
   bar[20] = 0;
-  Serial.printf("  %-22s [%s] %3d%%\n", what, bar, g_pct);
+  if (g_on) Serial.printf("  %-34s light [%s] %3d%%\n", what.c_str(), bar, g_dim);
+  else Serial.printf("  %-34s light [%s]  OFF\n", what.c_str(), bar);
 }
-static void banner(const char* s) { Serial.printf("\n>>> %s\n", s); }
 
-// ---- Guided steps -----------------------------------------------------------------
-enum Step { S_RIGHT, S_LEFT, S_CLICK, S_DOUBLE, S_HOLD, S_FREE };
-static Step g_step = S_RIGHT;
-static int g_stepCount = 0;
-static uint32_t g_stepStart = 0;
-static bool g_hinted = false;
-
-static void startStep(Step s) {
-  g_step = s; g_stepCount = 0; g_stepStart = millis(); g_hinted = false;
-  switch (s) {
-    case S_RIGHT:  banner("STEP 1/5: Turn the knob RIGHT (clockwise) a few clicks."); break;
-    case S_LEFT:   banner("STEP 2/5: Now turn it LEFT (counter-clockwise) a few clicks."); break;
-    case S_CLICK:  banner("STEP 3/5: Press the knob down ONCE and let go."); break;
-    case S_DOUBLE: banner("STEP 4/5: DOUBLE-click it (two quick presses)."); break;
-    case S_HOLD:   banner("STEP 5/5: Press and HOLD it for about 1 second."); break;
-    case S_FREE:
-      Serial.println("\n==============================================");
-      Serial.println("  ALL TESTS PASSED - your knob is wired right!");
-      Serial.println("==============================================");
-      Serial.println("Free play: turn slowly (fine steps) and fast (big steps), click, hold.");
-      Serial.println("When done, re-flash the main firmware.");
-      break;
+static void runAction(const String& action, const char* input) {
+  const String label = String(input) + " -> " + action;
+  if (action == "toggle") {
+    g_on = !g_on;
+  } else if (action == "full") {
+    g_on = true;
+    g_dim = 100;
+  } else if (action == "night") {
+    g_on = true;
+    g_dim = g_knob.nightPct;
+  } else if (action == "allon" || action == "alloff") {
+    g_on = action == "allon";
+  } else if (action == "next") {
+    Serial.printf("  %-34s (only one pretend light, nothing to switch)\n", label.c_str());
+    return;
+  } else if (action == "none") {
+    Serial.printf("  %-34s (set to do nothing)\n", label.c_str());
+    return;
   }
+  g_level = g_on ? max(1, g_dim) : 0;
+  show(label);
 }
 
-static void pass(const char* msg) {
-  Serial.printf("  OK: %s\n", msg);
-  startStep((Step)(g_step + 1));
-}
+// ---- Wiring hints -----------------------------------------------------------------
+static uint32_t g_edges = 0;
+static uint8_t g_lastPins = 0xFF;
 
 void setup() {
   Serial.begin(115200);
-  delay(300);
-  pinMode(PIN_CLK, INPUT_PULLUP);
-  pinMode(PIN_DT, INPUT_PULLUP);
-  pinMode(PIN_SW, INPUT_PULLUP);
-  g_prev = (digitalRead(PIN_CLK) << 1) | digitalRead(PIN_DT);
-  attachInterrupt(digitalPinToInterrupt(PIN_CLK), encIsr, CHANGE);
-  attachInterrupt(digitalPinToInterrupt(PIN_DT), encIsr, CHANGE);
+  delay(1500);  // give the USB serial a moment so the header isn't lost
+  knobBegin();  // real firmware: loads Knob page settings, ISR, button task
 
-  Serial.println("\n\n=========== KNOB WIRING TEST ===========");
-  Serial.printf("Pins: CLK=GPIO%d  DT=GPIO%d  SW=GPIO%d  +=3V3  GND=GND\n", PIN_CLK, PIN_DT, PIN_SW);
-  int c = digitalRead(PIN_CLK), d = digitalRead(PIN_DT), s = digitalRead(PIN_SW);
-  Serial.printf("Pin levels at rest: CLK=%s DT=%s SW=%s\n", c ? "HIGH" : "LOW", d ? "HIGH" : "LOW",
+  Serial.println("\n\n=============== KNOB TEST (real knob code, pretend light) ===============");
+  Serial.printf("Pins: CLK=GPIO%d  DT=GPIO%d  SW=GPIO%d  + = 3V3  GND = GND\n", KNOB_PIN_CLK,
+                KNOB_PIN_DT, KNOB_PIN_SW);
+  const int c = digitalRead(KNOB_PIN_CLK), d = digitalRead(KNOB_PIN_DT), s = digitalRead(KNOB_PIN_SW);
+  Serial.printf("Pins at rest: CLK=%s DT=%s SW=%s\n", c ? "HIGH" : "LOW", d ? "HIGH" : "LOW",
                 s ? "HIGH (not pressed)" : "LOW (pressed?)");
   if (!c && !d) Serial.println("  ! CLK and DT are both LOW: check + goes to 3V3 and GND to GND.");
   if (!s) Serial.println("  ! SW reads pressed without touching it: check the SW wire / GND.");
-  Serial.println("Brightness starts at 50%. Slow turns = 2% steps, fast spins = up to 10%.");
-  startStep(S_RIGHT);
+  Serial.printf("Settings (from the Knob page, or defaults): slow %d%%, fast %d%%, reverse %s,\n",
+                g_knob.slowStep, g_knob.fastStep, g_knob.reverse ? "ON" : "off");
+  Serial.printf("  click = %s, double = %s, hold = %s (%d ms), night = %d%%\n", g_knob.click.c_str(),
+                g_knob.dbl.c_str(), g_knob.hold.c_str(), g_knob.holdMs, g_knob.nightPct);
+  Serial.println("Turn RIGHT (clockwise) = brighter. Slow = fine steps, fast spin = big steps.");
+  Serial.println("Press = click action, press and hold = hold action.");
+  show("start");
 }
 
 void loop() {
-  // Rotation
-  noInterrupts();
-  int d = g_detents; g_detents = 0;
-  uint32_t gap = g_gapMs;
-  interrupts();
-  if (d != 0) {
-    int dir = d > 0 ? 1 : -1;
-    // same speed curve as the real firmware: >=150 ms apart = 2%, <=30 ms = 10%
-    int step = gap >= 150 ? 2 : gap <= 30 ? 10 : 2 + (int)(8 * (150 - gap) / 120);
-    for (int i = 0; i < abs(d); i++) g_pct = constrain(g_pct + dir * step, 0, 100);
-    char what[32];
-    snprintf(what, sizeof what, "%s %s (+-%d%%)", dir > 0 ? "RIGHT ->" : "<- LEFT ",
-             step >= 6 ? "fast" : "slow", step);
-    printBar(what);
+  const uint32_t now = millis();
 
-    if (g_step == S_RIGHT) {
-      if (dir > 0 && (g_stepCount += abs(d)) >= 3) pass("turning RIGHT detected.");
-      else if (dir < 0) Serial.println("  ? That read as LEFT. If you really turned right, swap the CLK and DT wires\n    (or tick 'Reverse direction' on the Knob page later). Keep turning RIGHT.");
-    } else if (g_step == S_LEFT) {
-      if (dir < 0 && (g_stepCount += abs(d)) >= 3) pass("turning LEFT detected.");
-    }
+  // Raw pin activity, only for the "is anything wired?" hint.
+  const uint8_t pins = (digitalRead(KNOB_PIN_CLK) << 1) | digitalRead(KNOB_PIN_DT);
+  if (pins != g_lastPins) {
+    if (g_lastPins != 0xFF) g_edges++;
+    g_lastPins = pins;
   }
 
-  // Button
-  switch (pollButton()) {
-    case CLICK:
-      Serial.println("  [button] CLICK  -> would TOGGLE the light");
-      if (g_step == S_CLICK) pass("single click detected.");
-      break;
-    case DOUBLE:
-      Serial.println("  [button] DOUBLE CLICK");
-      if (g_step == S_DOUBLE) pass("double click detected.");
-      else if (g_step == S_CLICK) pass("click detected (that was a double, which is fine).");
-      break;
-    case HOLD:
-      g_pct = 100;
-      printBar("[button] HOLD -> full");
-      if (g_step == S_HOLD) pass("hold detected.");
-      break;
-    default: break;
+  // Button events from the real button task.
+  KnobEvent e;
+  while (g_knobQueue && xQueueReceive(g_knobQueue, &e, 0) == pdTRUE) {
+    if (e == KNOB_CLICK) runAction(g_knob.click, "[button] click");
+    else if (e == KNOB_DOUBLE) runAction(g_knob.dbl, "[button] double click");
+    else runAction(g_knob.hold, "[button] hold");
   }
 
-  // Hints if nothing happens
-  if (!g_hinted && g_step != S_FREE && millis() - g_stepStart > 15000) {
-    g_hinted = true;
-    if (g_step <= S_LEFT) {
-      if (g_edges == 0)
-        Serial.printf("  ? No signal from the knob at all. Check CLK->GPIO%d, DT->GPIO%d, + ->3V3, GND->GND.\n", PIN_CLK, PIN_DT);
-      else
-        Serial.println("  ? Pins are changing but no full clicks yet - turn it a bit further each time.");
+  // Turns from the real encoder interrupt.
+  int32_t delta;
+  uint32_t rejected;
+  portENTER_CRITICAL(&g_knobMux);
+  delta = g_knobPendingPct;
+  g_knobPendingPct = 0;
+  rejected = g_knobRejected;
+  portEXIT_CRITICAL(&g_knobMux);
+  static uint32_t shownRejected = 0;
+  if (rejected != shownRejected) {
+    Serial.printf("  (ignored %u jiggle step(s) while pressing / bouncing, like the real box)\n",
+                  (unsigned)(rejected - shownRejected));
+    shownRejected = rejected;
+  }
+  if (delta) {
+    if (now - g_lastTurnMs > 1000) g_level = g_on ? max(1, g_dim) : 0;
+    g_lastTurnMs = now;
+    String what = String(delta > 0 ? "RIGHT -> +" : "<- LEFT  ") + String(delta) + "%";
+    if (g_level == 0) {
+      if (g_knob.turnOn && delta > 0) g_level = constrain(delta, 1, 100);
     } else {
-      Serial.printf("  ? No button press seen. Check SW->GPIO%d and GND->GND.\n", PIN_SW);
+      g_level = constrain(g_level + (int)delta, 1, 100);
     }
+    if (g_level) {
+      g_on = true;
+      g_dim = g_level;
+      show(what);
+    } else {
+      show(what + " (light off, ignored)");
+    }
+  }
+
+  // Hints if nothing happens in the first 20 s.
+  static bool hinted = false;
+  static bool anyInput = false;
+  anyInput |= delta != 0 || g_edges > 4;
+  if (!hinted && !anyInput && now > 20000) {
+    hinted = true;
+    Serial.printf("  ? Nothing from the knob yet. Check CLK->GPIO%d, DT->GPIO%d, SW->GPIO%d, + ->3V3, "
+                  "GND->GND.\n",
+                  KNOB_PIN_CLK, KNOB_PIN_DT, KNOB_PIN_SW);
   }
   delay(5);
 }

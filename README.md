@@ -256,7 +256,7 @@ On almost every ESP32 dev board, **32, 33 and 25 sit next to each other** on one
 There are two ways:
 
 1. **Easiest:** after setup (section 5), open the **Knob** page. Its **Live** box shows every turn and click as it happens. Turning **clockwise** should show **+** (brighter). If it shows −, tick **Reverse direction** and Save.
-2. **Before setup:** `tools/knob_test` is a small test program that walks you through turning, clicking and holding, using the serial monitor.
+2. **Before setup:** `tools/knob_test` runs the box's real knob code (same step sizes, noise filters, click/hold timing and saved Knob page settings) but drives a pretend light in the serial monitor instead of real bulbs. No Wi-Fi, no lights touched. It prints a brightness bar for every turn and click, and hints if nothing is wired.
    - Flash it: `pio run -d tools/knob_test -t upload` (XIAO: `pio run -d tools/knob_test -e xiao-esp32c6 -t upload`).
    - Watch it: `pio device monitor -b 115200`.
    - Re-flash the main firmware afterwards. Your settings are kept.
