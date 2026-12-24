@@ -47,6 +47,8 @@ struct KnobAction {
 static const KnobAction KNOB_ACTIONS[] = {
     {"none", "Do nothing"},
     {"toggle", "Toggle on / off"},
+    {"togglepick", "Toggle only the lights I pick"},
+    {"toggleall", "Toggle ALL lights on / off"},
     {"full", "Full brightness (100%)"},
     {"night", "Night light (dim level below)"},
     {"next", "Switch knob to next bulb"},
@@ -64,6 +66,7 @@ struct KnobSettings {
   String click = "toggle";
   String dbl = "none";  // "none" = single clicks fire instantly (no double-click wait)
   String hold = "full";
+  String clickPick, dblPick, holdPick;  // bulb ids for "togglepick", comma-separated
   int holdMs = 600;
   int nightPct = 10;
   int guardMs = 250;     // ignore a new press this soon after a click fired
@@ -101,6 +104,9 @@ static void knobLoadSettings() {
   g_knob.click = p.getString("click", "toggle");
   g_knob.dbl = p.getString("dbl", "none");
   g_knob.hold = p.getString("hold", "full");
+  g_knob.clickPick = p.getString("clickp", "");
+  g_knob.dblPick = p.getString("dblp", "");
+  g_knob.holdPick = p.getString("holdp", "");
   g_knob.holdMs = p.getInt("holdms", 600);
   g_knob.nightPct = p.getInt("night", 10);
   g_knob.guardMs = p.getInt("guard", 250);
@@ -121,6 +127,9 @@ static void knobSaveSettings() {
   p.putString("click", g_knob.click);
   p.putString("dbl", g_knob.dbl);
   p.putString("hold", g_knob.hold);
+  p.putString("clickp", g_knob.clickPick);
+  p.putString("dblp", g_knob.dblPick);
+  p.putString("holdp", g_knob.holdPick);
   p.putInt("holdms", g_knob.holdMs);
   p.putInt("night", g_knob.nightPct);
   p.putInt("guard", g_knob.guardMs);
@@ -295,13 +304,17 @@ struct KnobRestore {
 static KnobRestore g_knobRestore[MAX_BULBS];
 static int g_knobRestoreCount = 0;
 
+// Is this bulb id in a comma-separated list?
+static bool bulbListHas(const String& list, const String& id) {
+  return ("," + list + ",").indexOf("," + id + ",") >= 0;
+}
+
 static bool knobIsSelected(int i) {
   if (g_knob.allBulbs) return true;
   if (g_knobSelStale || g_knobSelGen != g_bulbListGen) {
     g_knobSelMask = 0;
-    const String picked = "," + g_knob.targets + ",";
     for (int j = 0; j < g_bulbCount; j++)
-      if (picked.indexOf("," + g_bulbs[j].cfg.id + ",") >= 0) g_knobSelMask |= 1u << j;
+      if (bulbListHas(g_knob.targets, g_bulbs[j].cfg.id)) g_knobSelMask |= 1u << j;
     g_knobSelGen = g_bulbListGen;
     g_knobSelStale = false;
   }
@@ -350,12 +363,19 @@ static void knobFlash(const int* t, int n) {  // quick blink so you can see whic
   }
 }
 
-static void knobRunAction(const String& action) {
+static void knobRunAction(const String& action, const String& picked) {
   int t[MAX_BULBS];
   int n = knobTargets(t);
   if (action == "toggle") {
     const bool anyOn = knobCurrentLevel(t, n) > 0;
     for (int i = 0; i < n; i++) bulbSet(g_bulbs[t[i]], anyOn ? 0 : 1, -1);
+  } else if (action == "togglepick" || action == "toggleall") {
+    // Any of them on -> all of them off, otherwise all on (at their last brightness).
+    int g[MAX_BULBS], m = 0;
+    for (int i = 0; i < g_bulbCount; i++)
+      if (action == "toggleall" || bulbListHas(picked, g_bulbs[i].cfg.id)) g[m++] = i;
+    const bool anyOn = knobCurrentLevel(g, m) > 0;
+    for (int i = 0; i < m; i++) bulbSet(g_bulbs[g[i]], anyOn ? 0 : 1, -1);
   } else if (action == "full") {
     for (int i = 0; i < n; i++) bulbSet(g_bulbs[t[i]], 1, 100);
   } else if (action == "night") {
@@ -391,10 +411,13 @@ static void knobLoop() {
   KnobEvent e;
   while (g_knobQueue && xQueueReceive(g_knobQueue, &e, 0) == pdTRUE) {
     const String& action = e == KNOB_CLICK ? g_knob.click : e == KNOB_DOUBLE ? g_knob.dbl : g_knob.hold;
+    const String& picked = e == KNOB_CLICK    ? g_knob.clickPick
+                           : e == KNOB_DOUBLE ? g_knob.dblPick
+                                              : g_knob.holdPick;
     g_knobLastInput = String(e == KNOB_CLICK ? "click" : e == KNOB_DOUBLE ? "double click" : "hold") +
                       " → " + action;
     g_knobLastUseMs = now;
-    knobRunAction(action);
+    knobRunAction(action, picked);
   }
 
   // Rotation

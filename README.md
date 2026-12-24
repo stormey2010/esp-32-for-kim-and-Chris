@@ -220,7 +220,7 @@ Hold the XIAO with the **USB-C port at the top** and the metal shield (the side 
 
 - Leave **5V** (right side, top pin) empty.
 - The two small buttons on the XIAO are **B** = BOOT and **R** = RESET.
-- The XIAO's antenna is built in. Don't wrap the board in foil or put it in a metal box. If the remote's range is poor, a 2.4 GHz U.FL antenna can be clipped on (this needs a small code change to switch to it).
+- The XIAO's antenna is built in. Don't wrap the board in foil or put it in a metal box. If the range is poor, unplug the box and clip a 2.4 GHz U.FL antenna on. **Settings → Antenna** is on **Automatic**: at every start the box compares both antennas and uses the external one if it's clearly stronger. You can also force **Built-in** or **External**; if that one can't join the Wi-Fi, the box tries the other. The choice covers Wi-Fi and the Zigbee remote.
 
 ### Classic version: ESP32 dev board (ESP32-WROOM)
 
@@ -361,17 +361,18 @@ All pages are at `http://<ESP32's IP>/...`. Plain HTTP, no port number.
 - **Turning up while off switches the light on:** on by default.
 - **Reverse direction:** tick this if clockwise makes the lights dimmer.
 - **Encoder type:** leave on *Normal* unless one click of the knob moves two steps.
-- **Single click / double click / press & hold:** toggle, full brightness, night light, switch knob to next bulb, all lights on, all lights off, or nothing. If double click is set to *Do nothing*, single clicks react instantly; otherwise the ESP32 waits ~0.3 s for a second click.
+- **Single click / double click / press & hold:** toggle, toggle only the lights you pick (tick any of them, a different set for each kind of press), toggle all lights, full brightness, night light, switch knob to next bulb, all lights on, all lights off, or nothing. If double click is set to *Do nothing*, single clicks react instantly; otherwise the ESP32 waits ~0.3 s for a second click.
 - **Hold time** (default 600 ms), **Click guard** (default 250 ms: extra presses this soon after a click are ignored), **Night light level** (default 10%).
 - **Switch knob to next bulb:** each use moves the knob to the next ticked bulb on its own, then back to all of them. The selected bulb blinks so you can see which one it is. After 30 s without use it goes back to all.
 
 ### Remote (`/remote`, C6 version)
 - Pairing, the list of paired remotes (with battery level once the remote reports it, usually after the first press since the box restarted), and the **Live** box.
-- For each button × single / double / hold: an **action** (toggle on at 100% / off, toggle keeping brightness, full brightness, night light, brighter +20%, dimmer −20%, on, off, nothing) and **which bulbs** (all, same as the knob, or one specific bulb).
+- For each button × single / double / hold: an **action** (toggle on at 100% / off, toggle keeping brightness, full brightness, night light, brighter +20%, dimmer −20%, on, off, nothing) and **which bulbs** (all, same as the knob, one specific bulb, or several you pick).
 - **Back to default buttons**, and **Forget all remotes** (starts a new Zigbee network, so every remote has to pair again).
 
 ### Settings (`/setup`)
 - **Lights this box controls** (same as on the Knob page) with its own **Save lights** button.
+- **Disabled lights:** tick a light to shut it out of this box completely. The knob, the remote, this box's pages and *All on / off* can't touch it until you untick it and press **Save lights**. It's per box: the AiDot app and other boxes signed in to the same account can still control it.
 - **Remote access (from anywhere):** broker address, username, password, status, and *Use the same on the other boxes too*. See [Remote access](#remote-access-from-anywhere-one-time-setup-about-10-minutes).
 - **Box name** (sets its `.local` address and how the shared page shows it), and the Wi-Fi or **AiDot login**. Boxes signed in to the same AiDot account are grouped together on the shared page.
 - **Firmware update** (see below).

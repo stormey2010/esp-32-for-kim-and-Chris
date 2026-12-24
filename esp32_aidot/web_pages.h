@@ -59,7 +59,9 @@ async function poll(){let s;try{s=await getj('/api/state')}catch(e){show('Lost c
  const boxes=[{name:s.box,base:'',st:s}].concat(peers.filter(p=>ps[p.ip]).map(p=>({name:p.name,base:'http://'+p.ip,st:ps[p.ip]})));
  const acc=new Map();for(const b of boxes){const k=b.st.acct||'box:'+b.name;if(!acc.has(k))acc.set(k,[]);acc.get(k).push(b)}
  // Each light goes through a box that can reach it right now (boxes on one account share lights).
- const gs=[...acc.values()].map(bs=>{const m=new Map();for(const b of bs)(b.st.bulbs||[]).forEach((x,i)=>{const c=m.get(x.id);if(!c||(!c.online&&x.online))m.set(x.id,{...x,i,base:b.base})});
+ // Lights disabled on this box stay hidden here, even if another box still has them.
+ const off=new Set(s.off||[]);
+ const gs=[...acc.values()].map(bs=>{const m=new Map();for(const b of bs)(b.st.bulbs||[]).forEach((x,i)=>{if(off.has(x.id))return;const c=m.get(x.id);if(!c||(!c.online&&x.online))m.set(x.id,{...x,i,base:b.base})});
   return{base:bs[0].base,title:bs.map(b=>b.name).join(' & '),bulbs:[...m.values()]}}).filter((g,gi)=>!gi||g.bulbs.length);
  if(gs.length<2)gs.forEach(g=>g.title='');
  const kn=boxes.filter(b=>b.st.knob&&b.st.bulbs.length).map(b=>(boxes.length>1?b.name+"'s knob: ":'Knob controls: ')+b.st.knob);

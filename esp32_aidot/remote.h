@@ -37,7 +37,8 @@ static const RemoteAction REMOTE_ACTIONS[] = {
 };
 static const int REMOTE_ACTION_COUNT = sizeof(REMOTE_ACTIONS) / sizeof(REMOTE_ACTIONS[0]);
 
-// target: "all" | "knob" (same bulbs as the knob) | "@N" (Nth bulb in the list) | a bulb id
+// target: "all" | "knob" (same bulbs as the knob) | "@N" (Nth bulb in the list) |
+// one or more bulb ids, comma-separated
 struct RemoteSlot {
   String action = "none";
   String target = "all";
@@ -153,18 +154,37 @@ static int remoteTargets(const String& target, int* out) {
     if (i >= 0 && i < g_bulbCount) out[n++] = i;
   } else {
     for (int i = 0; i < g_bulbCount; i++)
-      if (g_bulbs[i].cfg.id == target) out[n++] = i;
+      if (bulbListHas(target, g_bulbs[i].cfg.id)) out[n++] = i;
   }
   return n;
+}
+
+// Turn "Nth bulb" targets into the light they mean right now.
+static void remotePinTargets() {
+  int t[MAX_BULBS];
+  bool changed = false;
+  for (auto& b : g_remote)
+    for (auto& s : b) {
+      if (!s.target.startsWith("@") || !remoteTargets(s.target, t)) continue;
+      s.target = g_bulbs[t[0]].cfg.id;
+      changed = true;
+    }
+  if (changed) remoteSaveSettings();
 }
 
 static String remoteTargetLabel(const String& target) {
   if (target == "all") return "all bulbs";
   if (target == "knob") return "the knob's bulbs";
   int t[MAX_BULBS];
-  if (remoteTargets(target, t)) return g_bulbs[t[0]].cfg.name;
+  const int n = remoteTargets(target, t);
+  if (n) {
+    String s;
+    for (int i = 0; i < n; i++) s += (i ? ", " : "") + g_bulbs[t[i]].cfg.name;
+    return s;
+  }
+  if (target.isEmpty()) return "no bulbs picked";
   if (target.startsWith("@")) return "bulb " + String(target.substring(1).toInt() + 1) + " (not found)";
-  return "a bulb that's gone";
+  return "a light that's disabled or gone";
 }
 
 static void remoteRunAction(const String& action, const int* t, int n) {

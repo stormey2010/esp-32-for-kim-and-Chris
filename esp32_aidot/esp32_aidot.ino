@@ -17,10 +17,12 @@
 #include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_sleep.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 
 #include "aidot_bulb.h"
+#include "antenna.h"  // built-in / external antenna (XIAO ESP32C6 only)
 #include "ota.h"
 #include "aidot_cloud.h"
 #include "cloud.h"  // remote access from anywhere (optional)
@@ -63,9 +65,49 @@ static bool g_safeMode = false;
 RTC_NOINIT_ATTR static uint32_t g_crashMagic, g_crashCount;
 
 static void addKnobBulbPicker(String& h);  // below, with the knob page
+static void addDisabledPicker(String& h);
 static void readKnobBulbPicker();
+static void saveDisabledBulbs(const String& ids);
+static String readBulbChecks(const String& name);
 
 // ------------------------------------------------------------------ storage
+
+// Lights disabled in Settings. They're kept out of g_bulbs, so nothing on this box (knob, remote,
+// pages, "all") can reach them; Settings still lists them so they can be enabled again.
+static BulbConfig g_offBulbs[MAX_BULBS];
+static int g_offCount = 0;
+static String g_offIds;  // comma-separated bulb ids
+
+static void addBulb(const BulbConfig& c) {
+  if (bulbListHas(g_offIds, c.id)) {
+    if (g_offCount < MAX_BULBS) g_offBulbs[g_offCount++] = c;
+  } else if (g_bulbCount < MAX_BULBS) {
+    bulbInit(g_bulbs[g_bulbCount++], c);
+  }
+}
+
+// Fill the bulb list from flash.
+static void loadSavedBulbs() {
+  g_prefs.begin("aidot", true);
+  g_offIds = g_prefs.getString("off", "");
+  const String bulbs = g_prefs.getString("bulbs", "");
+  g_prefs.end();
+  g_bulbCount = g_offCount = 0;
+  g_bulbListGen++;
+  JsonDocument d;
+  if (!bulbs.length() || deserializeJson(d, bulbs)) return;
+  for (JsonObjectConst o : d.as<JsonArrayConst>()) {
+    BulbConfig c;
+    c.id = o["i"] | "";
+    c.name = o["n"] | "";
+    c.modelId = o["m"] | "";
+    c.aesKey = o["k"] | "";
+    c.password = o["p"] | "";
+    c.ip = o["ip"] | "";
+    c.simpleVersion = o["s"] | false;
+    addBulb(c);
+  }
+}
 
 static void loadSettings() {
   g_prefs.begin("aidot", true);
@@ -76,25 +118,8 @@ static void loadSettings() {
   g_cfg.country = g_prefs.getString("cc", "US");
   homeInit(g_prefs.getString("name", homeDefaultName()));
   g_userId = g_prefs.getString("uid", "");
-  String bulbs = g_prefs.getString("bulbs", "");
   g_prefs.end();
-
-  g_bulbCount = 0;
-  JsonDocument d;
-  if (bulbs.length() && !deserializeJson(d, bulbs)) {
-    for (JsonObjectConst o : d.as<JsonArrayConst>()) {
-      if (g_bulbCount >= MAX_BULBS) break;
-      BulbConfig c;
-      c.id = o["i"] | "";
-      c.name = o["n"] | "";
-      c.modelId = o["m"] | "";
-      c.aesKey = o["k"] | "";
-      c.password = o["p"] | "";
-      c.ip = o["ip"] | "";
-      c.simpleVersion = o["s"] | false;
-      bulbInit(g_bulbs[g_bulbCount++], c);
-    }
-  }
+  loadSavedBulbs();
 }
 
 static void saveSettings() {
@@ -108,11 +133,10 @@ static void saveSettings() {
   g_prefs.end();
 }
 
-static void saveBulbs() {
+static void saveBulbs(const std::vector<BulbConfig>& bulbs) {  // all of them, disabled ones too
   JsonDocument d;
   JsonArray a = d.to<JsonArray>();
-  for (int i = 0; i < g_bulbCount; i++) {
-    const BulbConfig& c = g_bulbs[i].cfg;
+  for (const BulbConfig& c : bulbs) {
     JsonObject o = a.add<JsonObject>();
     o["i"] = c.id;
     o["n"] = c.name;
@@ -132,7 +156,7 @@ static void saveBulbs() {
 
 static void forgetBulbs() {
   bulbsDisconnectAll();
-  g_bulbCount = 0;
+  g_bulbCount = g_offCount = 0;
   g_prefs.begin("aidot", false);
   g_prefs.remove("bulbs");
   g_prefs.remove("uid");
@@ -154,11 +178,12 @@ static bool syncFromCloud() {
   }
   bulbsDisconnectAll();
   g_userId = r.userId;
-  g_bulbCount = 0;
-  for (const BulbConfig& c : r.bulbs) bulbInit(g_bulbs[g_bulbCount++], c);
-  saveBulbs();
-  g_status = g_bulbCount ? "" : "Signed in, but this AiDot account has no lights.";
-  Serial.printf("[cloud] %d light(s) saved\n", g_bulbCount);
+  g_bulbCount = g_offCount = 0;
+  g_bulbListGen++;
+  for (const BulbConfig& c : r.bulbs) addBulb(c);
+  saveBulbs(r.bulbs);
+  g_status = g_bulbCount + g_offCount ? "" : "Signed in, but this AiDot account has no lights.";
+  Serial.printf("[cloud] %d light(s) saved\n", g_bulbCount + g_offCount);
   discoveryRestart();
   return true;
 }
@@ -173,6 +198,7 @@ static void sendSetupPage() {
     if (g_server.hasArg("saved")) h += F("<div class=\"card\">Saved ✓</div>");
     h += F("<form method=\"post\" action=\"/setup/lights\">");
     addKnobBulbPicker(h);
+    addDisabledPicker(h);
     h += F("<button type=\"submit\" style=\"width:100%;margin:-4px 0 12px\">Save lights</button></form>"
            "<script>g()</script>");
   }
@@ -190,6 +216,9 @@ static void sendSetupPage() {
   h += F("</datalist><label>Wi-Fi password</label><input type=\"password\" name=\"wpass\" placeholder=\"");
   h += g_cfg.wifiPass.length() ? F("(unchanged)") : F("");
   h += F("\"><p class=\"hint\">2.4 GHz networks only — the ESP32 can't see 5 GHz.</p>");
+#if HAS_ANTENNA_SWITCH
+  antennaAddPicker(h);
+#endif
 
   h += F("<p class=\"hint\" style=\"margin-top:18px\">Boxes signed in to the <b>same AiDot account</b> "
          "share their lights (e.g. Kim &amp; Chris). A box on a different account (e.g. Emily) gets its "
@@ -273,11 +302,18 @@ static void handleSave() {
   g_cfg.email = email;
   g_cfg.country = cc.length() ? cc : String("US");
   saveSettings();
+#if HAS_ANTENNA_SWITCH
+  if (g_server.arg("ant").length()) antennaSetMode(g_server.arg("ant").toInt());
+#endif
   Serial.println("[setup] settings saved");
 
   if (g_portal) {
     // Try the new Wi-Fi while keeping the setup AP up, so we can show the user the IP.
     WiFi.disconnect(false);
+#if HAS_ANTENNA_SWITCH
+    // Automatic compares after the restart: scanning now would drop the phone off the setup network.
+    if (g_antMode != ANT_AUTO) antennaUse(g_antMode == ANT_EXTERNAL);
+#endif
     WiFi.begin(g_cfg.wifiSsid.c_str(), g_cfg.wifiPass.c_str());
     g_joinState = 1;
     g_joinStartMs = millis();
@@ -397,6 +433,8 @@ static void buildState(JsonDocument& d) {
   homePeersJson(d["peers"].to<JsonArray>());
   d["knob"] = knobTargetLabel();
   d["remote"] = (bool)HAS_ZIGBEE_REMOTE;
+  JsonArray off = d["off"].to<JsonArray>();  // disabled here: this box's page hides them
+  for (int i = 0; i < g_offCount; i++) off.add(g_offBulbs[i].id);
   JsonArray a = d["bulbs"].to<JsonArray>();
   for (int i = 0; i < g_bulbCount; i++) {
     const Bulb& b = g_bulbs[i];
@@ -465,12 +503,54 @@ static void handleSet() {
 
 // ------------------------------------------------------------------ knob settings page
 
-static void addActionSelect(String& h, const char* name, const char* label, const String& current) {
+static void addBulbCheck(String& h, const String& name, const BulbConfig& c, bool checked) {
+  h += F("<label style=\"color:inherit\"><input type=\"checkbox\" name=\"");
+  h += name;
+  h += F("\" value=\"");
+  h += htmlEscape(c.id);
+  h += checked ? F("\" checked> ") : F("\"> ");
+  h += htmlEscape(c.name);
+  h += F("</label>");
+}
+
+// One checkbox per light; `picked` is a comma-separated list of bulb ids.
+static void addBulbChecks(String& h, const String& name, const String& picked) {
+  for (int i = 0; i < g_bulbCount; i++) {
+    addBulbCheck(h, name, g_bulbs[i].cfg, bulbListHas(picked, g_bulbs[i].cfg.id));
+  }
+  if (!g_bulbCount) h += F("<p class=\"hint\">No lights found yet.</p>");
+}
+
+static String readBulbChecks(const String& name) {
+  String ids;
+  for (int i = 0; i < g_server.args(); i++) {
+    if (g_server.argName(i) != name) continue;
+    if (ids.length()) ids += ",";
+    ids += g_server.arg(i);
+  }
+  return ids;
+}
+
+// Checkboxes that only show while the dropdown `select` is on its "pick lights" choice.
+static void addBulbPickBox(String& h, const String& select, const String& name, const String& picked, bool show) {
+  h += F("<div id=\"b_");
+  h += select;
+  h += show ? F("\" style=\"padding-left:24px\">") : F("\" style=\"padding-left:24px\" hidden>");
+  addBulbChecks(h, name, picked);
+  h += F("</div>");
+}
+static const char PICK_ONCHANGE[] =
+    " onchange=\"document.getElementById('b_'+this.name).hidden=!this.value.endsWith('pick')\"";
+
+static void addActionSelect(String& h, const char* name, const char* label, const String& current,
+                            const String& picked) {
   h += F("<label>");
   h += label;
   h += F("</label><select name=\"");
   h += name;
-  h += F("\">");
+  h += F("\"");
+  h += PICK_ONCHANGE;
+  h += F(">");
   for (int i = 0; i < KNOB_ACTION_COUNT; i++) {
     h += F("<option value=\"");
     h += KNOB_ACTIONS[i].key;
@@ -479,6 +559,7 @@ static void addActionSelect(String& h, const char* name, const char* label, cons
     h += F("</option>");
   }
   h += F("</select>");
+  addBulbPickBox(h, name, String(name) + "p", picked, current == "togglepick");
 }
 
 static void addRange(String& h, const char* name, const char* label, int value, int lo, int hi,
@@ -513,16 +594,7 @@ static void addKnobBulbPicker(String& h) {
          "<label style=\"color:inherit\"><input type=\"radio\" name=\"grp\" value=\"pick\" onchange=\"g()\"");
   if (!g_knob.allBulbs) h += F(" checked");
   h += F("> <b>Only these lights:</b></label><div id=\"pick\" style=\"padding-left:24px\">");
-  const String picked = "," + g_knob.targets + ",";
-  for (int i = 0; i < g_bulbCount; i++) {
-    const Bulb& b = g_bulbs[i];
-    h += F("<label style=\"color:inherit\"><input type=\"checkbox\" name=\"t\" value=\"");
-    h += htmlEscape(b.cfg.id);
-    h += picked.indexOf("," + b.cfg.id + ",") >= 0 ? F("\" checked> ") : F("\"> ");
-    h += htmlEscape(b.cfg.name);
-    h += F("</label>");
-  }
-  if (!g_bulbCount) h += F("<p class=\"hint\">No lights found yet.</p>");
+  addBulbChecks(h, "t", g_knob.targets);
   h += F("</div><p class=\"hint\">The knob turns these on, off and dims them together.");
 #if HAS_ZIGBEE_REMOTE
   h += F(" Remote buttons set to “Same bulbs as the knob” use them too; other buttons are set on the "
@@ -534,18 +606,37 @@ static void addKnobBulbPicker(String& h) {
          "document.getElementById('pick').style.opacity=a?.5:1}</script>");
 }
 
+// "Disabled lights" in Settings.
+static void addDisabledPicker(String& h) {
+  if (!(g_bulbCount + g_offCount)) return;
+  h += F("<div class=\"card\"><b>Disabled lights</b><p class=\"hint\">Tick a light to shut it out of this "
+         "box completely: the knob, the remote, this box's pages and “All on / off” can't touch it. "
+         "Untick it to bring it back. The AiDot app and other boxes can still control it.</p>");
+  for (int i = 0; i < g_bulbCount; i++) addBulbCheck(h, "off", g_bulbs[i].cfg, false);
+  for (int i = 0; i < g_offCount; i++) addBulbCheck(h, "off", g_offBulbs[i], true);
+  h += F("</div>");
+}
+
+static void saveDisabledBulbs(const String& ids) {
+  if (ids == g_offIds) return;
+#if HAS_ZIGBEE_REMOTE
+  remotePinTargets();  // "bulb 2" must stay the same light when the list gets shorter
+#endif
+  g_prefs.begin("aidot", false);
+  g_prefs.putString("off", ids);
+  g_prefs.end();
+  bulbsDisconnectAll();
+  g_knobRestoreCount = 0;  // these point into the old list
+  loadSavedBulbs();
+  discoveryRestart();
+  Serial.printf("[setup] %d light(s) in use, %d disabled\n", g_bulbCount, g_offCount);
+}
+
 // Read the picker's form fields into g_knob (caller saves).
 static void readKnobBulbPicker() {
   g_knob.allBulbs = g_server.arg("grp") != "pick";
-  if (!g_knob.allBulbs) {  // in "all" mode the boxes are disabled, so keep the old picks
-    String targets;
-    for (int i = 0; i < g_server.args(); i++) {
-      if (g_server.argName(i) != "t") continue;
-      if (targets.length()) targets += ",";
-      targets += g_server.arg(i);
-    }
-    g_knob.targets = targets;
-  }
+  // In "all" mode the boxes are disabled, so keep the old picks.
+  if (!g_knob.allBulbs) g_knob.targets = readBulbChecks("t");
 }
 
 static void sendKnobPage() {
@@ -583,10 +674,10 @@ static void sendKnobPage() {
   h += F(">Half-step (if one click moves 2 steps)</option></select></div>");
 
   h += F("<div class=\"card\"><b>Button</b>");
-  addActionSelect(h, "click", "Single click", g_knob.click);
-  addActionSelect(h, "dbl", "Double click", g_knob.dbl);
+  addActionSelect(h, "click", "Single click", g_knob.click, g_knob.clickPick);
+  addActionSelect(h, "dbl", "Double click", g_knob.dbl, g_knob.dblPick);
   h += F("<p class=\"hint\">Leave double click on “Do nothing” so single clicks react instantly.</p>");
-  addActionSelect(h, "hold", "Press &amp; hold", g_knob.hold);
+  addActionSelect(h, "hold", "Press &amp; hold", g_knob.hold, g_knob.holdPick);
   addRange(h, "holdms", "Hold time", g_knob.holdMs, 300, 2000, " ms");
   addRange(h, "guard", "Click guard", g_knob.guardMs, 0, 1000, " ms");
   h += F("<p class=\"hint\">After a click, extra presses this soon are ignored, so an accidental "
@@ -612,6 +703,11 @@ static void handleKnobSave() {
   g_knob.click = g_server.arg("click");
   g_knob.dbl = g_server.arg("dbl");
   g_knob.hold = g_server.arg("hold");
+  if (g_bulbCount) {  // no lights listed = no boxes on the page, so keep the old picks
+    g_knob.clickPick = readBulbChecks("clickp");
+    g_knob.dblPick = readBulbChecks("dblp");
+    g_knob.holdPick = readBulbChecks("holdp");
+  }
   g_knob.holdMs = constrain(g_server.arg("holdms").toInt(), 300, 2000);
   g_knob.nightPct = constrain(g_server.arg("night").toInt(), 1, 50);
   g_knob.guardMs = constrain(g_server.arg("guard").toInt(), 0, 1000);
@@ -719,6 +815,10 @@ static void setupUpdateRoutes() {
     d["uptime_s"] = millis() / 1000;
     d["free_heap"] = ESP.getFreeHeap();
     d["min_free_heap"] = ESP.getMinFreeHeap();  // lowest since boot
+    d["wifi_rssi"] = WiFi.RSSI();
+#if HAS_ANTENNA_SWITCH
+    d["antenna"] = g_antExternal ? "external" : "built-in";
+#endif
     d["cloud"] = cloudStatusText();
     d["checks_for_home"] = homeIsChecker();
     homePeersJson(d["peers"].to<JsonArray>());
@@ -802,14 +902,19 @@ static uint32_t lastUserInputMs() {
 void addRemoteTargetSelect(String& h, const String& name, const String& current) {
   h += F("<select name=\"");
   h += name;
-  h += F("\"><option value=\"all\"");
+  h += F("\"");
+  h += PICK_ONCHANGE;
+  h += F("><option value=\"all\"");
   if (current == "all") h += F(" selected");
   h += F(">All bulbs</option><option value=\"knob\"");
   if (current == "knob") h += F(" selected");
   h += F(">Same bulbs as the knob</option>");
   int cur[MAX_BULBS];
-  const int match = (current == "all" || current == "knob") ? -1
+  const bool pick = current.isEmpty() || current.indexOf(',') >= 0;  // several lights (or none yet)
+  const int match = (pick || current == "all" || current == "knob") ? -1
                     : (remoteTargets(current, cur) ? cur[0] : -1);
+  h += pick ? F("<option value=\"pick\" selected>") : F("<option value=\"pick\">");
+  h += F("Pick several lights…</option>");
   for (int i = 0; i < g_bulbCount; i++) {
     h += F("<option value=\"");
     h += htmlEscape(g_bulbs[i].cfg.id);
@@ -817,7 +922,7 @@ void addRemoteTargetSelect(String& h, const String& name, const String& current)
     h += htmlEscape(g_bulbs[i].cfg.name);
     h += F("</option>");
   }
-  if (match < 0 && current != "all" && current != "knob") {  // e.g. "bulb 2" before bulbs are synced
+  if (match < 0 && !pick && current != "all" && current != "knob") {  // e.g. "bulb 2" before bulbs are synced
     h += F("<option value=\"");
     h += htmlEscape(current);
     h += F("\" selected>");
@@ -864,6 +969,8 @@ void sendRemotePage() {
       h += F("</select>");
       addRemoteTargetSelect(h, "t" + id, g_remote[b][k].target);
       h += F("</div>");
+      const String& target = g_remote[b][k].target;
+      addBulbPickBox(h, "t" + id, "p" + id, target, target.isEmpty() || target.indexOf(',') >= 0);
     }
     h += F("</div>");
   }
@@ -894,7 +1001,10 @@ void handleRemoteSave() {
     for (int k = 0; k < REMOTE_PRESSES; k++) {
       const String id = String(b) + String(k);
       if (g_server.hasArg("a" + id)) g_remote[b][k].action = g_server.arg("a" + id);
-      if (g_server.hasArg("t" + id)) g_remote[b][k].target = g_server.arg("t" + id);
+      if (!g_server.hasArg("t" + id)) continue;
+      const String target = g_server.arg("t" + id);
+      if (target != "pick") g_remote[b][k].target = target;
+      else if (g_bulbCount) g_remote[b][k].target = readBulbChecks("p" + id);
     }
   remoteSaveSettings();
   redirectToRemote("?saved=1");
@@ -961,6 +1071,11 @@ static void factoryReset() {
   g_prefs.begin("cloud", false);
   g_prefs.clear();
   g_prefs.end();
+#if HAS_ANTENNA_SWITCH
+  g_prefs.begin("antenna", false);
+  g_prefs.clear();
+  g_prefs.end();
+#endif
 #if HAS_ZIGBEE_REMOTE
   g_prefs.begin("remote", false);
   g_prefs.clear();
@@ -1003,6 +1118,7 @@ static void setupRoutes() {
     readKnobBulbPicker();
     g_knobFocus = -1;
     knobSaveSettings();
+    if (g_bulbCount + g_offCount) saveDisabledBulbs(readBulbChecks("off"));
     g_server.sendHeader("Location", "/setup?saved=1");
     g_server.send(303, "text/plain", "");
   });
@@ -1052,6 +1168,41 @@ static void setupRoutes() {
 
 // ------------------------------------------------------------------ Wi-Fi
 
+#if HAS_ZIGBEE_REMOTE
+// After Zigbee has been running, a restart that doesn't cut the power can leave the C6's radio deaf:
+// Wi-Fi scans find nothing at all, and further restarts don't help. A moment of deep sleep switches
+// the radio's power off, like unplugging the box. Done once per restart, in case there really is no
+// Wi-Fi around.
+static void wakeDeafRadio() {
+  WiFi.setHostname(homeNetworkName().c_str());  // must be set before Wi-Fi starts
+  WiFi.mode(WIFI_STA);
+  const int n = WiFi.scanNetworks();
+  WiFi.scanDelete();
+  if (n > 0) return;
+  if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+    Serial.println("[wifi] still no networks heard after switching the radio off and on");
+    return;
+  }
+  Serial.println("[wifi] no networks heard - switching the radio off and on");
+  Serial.flush();
+  delay(100);
+  esp_sleep_enable_timer_wakeup(1000000ULL);
+  esp_deep_sleep_start();
+}
+#endif
+
+static bool joinSavedWifi() {
+  WiFi.begin(g_cfg.wifiSsid.c_str(), g_cfg.wifiPass.c_str());
+  Serial.printf("[wifi] joining '%s'", g_cfg.wifiSsid.c_str());
+  const uint32_t start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
+    delay(250);
+    Serial.print('.');
+  }
+  Serial.println();
+  return WiFi.status() == WL_CONNECTED;
+}
+
 static bool connectWifi() {
   WiFi.setHostname(homeNetworkName().c_str());  // router device list: "Emilys-Box"
   WiFi.mode(WIFI_STA);
@@ -1064,15 +1215,20 @@ static bool connectWifi() {
 #else
   WiFi.setSleep(false);  // much snappier TCP to the bulbs
 #endif
-  WiFi.begin(g_cfg.wifiSsid.c_str(), g_cfg.wifiPass.c_str());
-  Serial.printf("[wifi] joining '%s'", g_cfg.wifiSsid.c_str());
-  const uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
-    delay(250);
-    Serial.print('.');
-  }
-  Serial.println();
-  return WiFi.status() == WL_CONNECTED;
+#if HAS_ANTENNA_SWITCH
+  antennaChoose(g_cfg.wifiSsid);
+  if (joinSavedWifi()) return true;
+  // Try the other antenna, so "External" with nothing plugged in can't lock anyone out.
+  Serial.println("[antenna] couldn't join, trying the other antenna");
+  WiFi.disconnect(false);
+  const bool chosen = g_antExternal;
+  antennaUse(!chosen);
+  if (joinSavedWifi()) return true;
+  antennaUse(chosen);
+  return false;
+#else
+  return joinSavedWifi();
+#endif
 }
 
 static void startPortal(bool rebootIfIdle) {
@@ -1203,7 +1359,7 @@ static void failsafeLoop() {
   }
 
   // No bulbs yet (e.g. the AiDot cloud was down at setup): retry, backing off to once an hour.
-  if (g_bulbCount == 0 && g_cfg.email.length() && (!g_cloudRetryAt || (int32_t)(now - g_cloudRetryAt) >= 0)) {
+  if (g_bulbCount + g_offCount == 0 && g_cfg.email.length() && (!g_cloudRetryAt || (int32_t)(now - g_cloudRetryAt) >= 0)) {
     if (g_cloudRetryAt) {
       Serial.println("[cloud] retrying bulb download");
       syncFromCloud();
@@ -1223,8 +1379,18 @@ void setup() {
   pinMode(BOOT_BTN, INPUT_PULLUP);
   g_safeMode = checkCrashLoop();
   loadSettings();
+#if HAS_ANTENNA_SWITCH
+  antennaLoad();
+#endif
   otaBegin(lastUserInputMs);
   if (!g_safeMode) knobBegin();
+  WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
+    const uint8_t why = info.wifi_sta_disconnected.reason;
+    Serial.printf("[wifi] not connected: %s (%u)\n", WiFi.disconnectReasonName((wifi_err_reason_t)why), why);
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+#if HAS_ZIGBEE_REMOTE
+  wakeDeafRadio();
+#endif
 
   if (g_safeMode) {
     Serial.println("[safe] crashed several times in a row - starting the setup network only");
@@ -1244,7 +1410,7 @@ void setup() {
       MDNS.setInstanceName(homeFriendlyName().c_str());  // "Emily's Box" in Bonjour / device lists
       MDNS.addService("http", "tcp", 80);
     }
-    if (g_bulbCount == 0 || !g_userId.length()) {
+    if (g_bulbCount + g_offCount == 0 || !g_userId.length()) {
       syncFromCloud();
     } else {
       Serial.printf("[setup] %d saved light(s)\n", g_bulbCount);
